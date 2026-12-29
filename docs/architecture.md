@@ -27,7 +27,7 @@ This document explains the ideas and says in which files they are. [Building](bu
 | `java/tinydroid/` | system services: `Boot` start, `Pm` packages, `Atm` activities, `Am` processes, `Wm` windows, `Media`, `Installer`, `Settings` and others |
 | `apps/home/` | home screen, file manager, settings page |
 | `lang/` | what Tinydroid says, in other languages than English |
-| `host/src/` | the program for Linux (`unix/`) and Windows (`win/`); `main.rs` has the options and the script commands |
+| `host/src/` | the program for Linux (`unix/`), macOS (`mac/`, with parts of `unix/`) and Windows (`win/`); `main.rs` has the options and the script commands |
 | `web/` | the browser version |
 | `tests/`, `tools/` | tests, and what builds the system image and the packages |
 

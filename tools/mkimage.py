@@ -281,15 +281,13 @@ def der(d, o):
 def add_certs(store, mozilla):
     """The image is of 2020. Add the root certificates that are trusted today and not in it; none of the old ones goes.
     They are Mozilla's list as the package ca-certificates of Debian and Ubuntu has it (MPL 2.0), from its own folder:
-    what an administrator has added to this computer lies elsewhere and does not get in."""
-    if not os.path.isdir(mozilla): print(f'  no root certificates in {mozilla}: the package ca-certificates is missing'); return
-    def load(f):
-        m = re.search(rb'-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----', open(f, 'rb').read(), re.S)
-        return base64.b64decode(m[1]) if m else None
-    have = {load(os.path.join(store, f)) for f in os.listdir(store)}; n = 0
-    for f in sorted(os.listdir(mozilla)):
-        c = load(os.path.join(mozilla, f)) if f.endswith('.crt') else None
-        if c is None or c in have: continue
+    what an administrator has added to this computer lies elsewhere and does not get in. (Homebrew's package has the same list as one file.)"""
+    if not os.path.exists(mozilla): print(f'  no root certificates in {mozilla}: the package ca-certificates is missing'); return
+    def load(f): return [base64.b64decode(m) for m in re.findall(rb'-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----', open(f, 'rb').read(), re.S)]
+    have = {c for f in os.listdir(store) for c in load(os.path.join(store, f))[:1]}; n = 0
+    new = load(mozilla) if os.path.isfile(mozilla) else [c for f in sorted(os.listdir(mozilla)) if f.endswith('.crt') for c in load(os.path.join(mozilla, f))[:1]]
+    for c in new:
+        if c in have: continue
         # the name of the file is what the system looks for: a hash of the subject, as OpenSSL made it once
         _, o, _ = der(c, 0); _, o, _ = der(c, o)
         k, _, e = der(c, o)
@@ -302,6 +300,9 @@ def add_certs(store, mozilla):
         have.add(c); n += 1
     print(f'  {n} root certificates added, {len(os.listdir(store))} in all')
 MOZILLA = '/usr/share/ca-certificates/mozilla'
+if sys.platform == 'darwin':
+    # (etc/ca-certificates/cert.pem next to it has those of this computer as well)
+    MOZILLA = next((f for f in (d + '/opt/ca-certificates/share/ca-certificates/cacert.pem' for d in ('/opt/homebrew', '/usr/local')) if os.path.exists(f)), MOZILLA)
 
 def notices(S, out):
     """What the authors of the system want to be told to whoever gets it: those parts of Google's list that speak of something in this image, and the lists of modules that are not in it"""

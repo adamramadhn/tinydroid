@@ -21,8 +21,11 @@ mod fonts;
 mod link;
 mod net;
 mod one;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "unix/mod.rs"]
+mod os;
+#[cfg(target_os = "macos")]
+#[path = "mac/mod.rs"]
 mod os;
 #[cfg(windows)]
 #[path = "win/mod.rs"]
@@ -806,7 +809,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
             "maps" => println!("{}", os::places()),
             #[cfg(feature = "lazy")]
             "lazy" => { let mut v = tinydroid_core::mem::list(); v.sort_by_key(|x| std::cmp::Reverse(x.2)); let m = std::fs::read_to_string("/proc/self/maps").unwrap_or_default(); println!("{:7.3} lazy: {} of {} KiB read", t0.elapsed().as_secs_f64(), tinydroid_core::mem::usage().1 >> 10, tinydroid_core::mem::usage().0 >> 10); for (b, n, f) in v.iter().take(24) { let nm = m.lines().find(|l| l.starts_with(&format!("{b:x}-"))).and_then(|l| l.rsplit('/').next()).unwrap_or("?"); println!("  {:>7} of {:>7} KiB {nm}", f >> 10, n >> 10); } }
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             "smaps" => { let _ = std::fs::write(w[1], std::fs::read_to_string("/proc/self/smaps").unwrap_or_default()); }
             // from here on, as --trace
             #[cfg(feature = "trace")]
@@ -819,7 +822,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
             "who" => { let on = w.get(1) == Some(&"on"); let l = if on { vec![] } else { let mut l: Vec<(String, usize, usize)> = m.vm.places().into_iter().map(|(n, a, b)| (n.into(), a, b)).collect(); l.extend(tinydroid_core::a64::hle::holders::places(&mut m.vm)); l }; prof::who(on, &std::env::var("TINYDROID_WHO").unwrap_or("/tmp/who.txt".into()), &|ip| tinydroid_core::dj::place(&m.vm, ip), &|| l.clone()) }
             #[cfg(all(feature = "trace", unix))]
             "cpu" => { prof::VM.store(&mut *m.vm, std::sync::atomic::Ordering::Relaxed); prof::cpu(w.get(1) == Some(&"on"), &std::env::var("TINYDROID_CPU").unwrap_or("/tmp/cpu.txt".into()), &|ip| { #[cfg(target_arch = "x86_64")] { tinydroid_core::dj::place(&m.vm, ip) } #[cfg(not(target_arch = "x86_64"))] { let _ = ip; None } }); if w.get(1) != Some(&"on") { prof::java(&|k| m.vm.mpretty(k), f(2).max(40.) as usize); } }
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             "malloc" => {
                 let show = |w: &str| { let i = unsafe { libc::mallinfo2() }; let st = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default(); let mut on = false; let mut r = 0u64; for l in st.lines() { if l.contains('-') && l.contains(" rw") { on = l.ends_with("[heap]"); } if on && l.starts_with("Rss:") { r += l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap(); } } println!("{:7.3} malloc {w}: heap rss {} KiB; brk {} KiB, used {} KiB, free {} KiB; mapped {} KiB in {}", t0.elapsed().as_secs_f64(), r, i.arena >> 10, i.uordblks >> 10, i.fordblks >> 10, i.hblkhd >> 10, i.hblks); };
                 show("now"); if c.contains("trim") { unsafe { libc::malloc_trim(0); } show("trimmed"); }

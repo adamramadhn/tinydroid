@@ -210,10 +210,28 @@ pub struct Heap {
     pub scanning: Ref,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
 extern "C" {
     fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn madvise(a: *mut u8, len: usize, adv: i32) -> i32;
+}
+#[cfg(target_os = "macos")]
+use apple::{madvise, mmap};
+/// The same two on macOS, which has other numbers, pages of 16 KiB, and nothing that promises zeros but new pages in place of the old ones
+#[cfg(target_os = "macos")]
+mod apple {
+    mod c { extern "C" { pub fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8; } }
+    /// (whatever Linux calls them: private, of nobody, and not counted before it is used)
+    pub unsafe fn mmap(a: *mut u8, len: usize, prot: i32, _flags: i32, fd: i32, off: i64) -> *mut u8 { c::mmap(a, len, prot, 0x1042, fd, off) }
+    pub unsafe fn madvise(a: *mut u8, len: usize, adv: i32) -> i32 {
+        if adv != 4 { return 0; }
+        let e = a as usize + len;
+        let (s, t) = ((a as usize).next_multiple_of(16384), e & !16383);
+        if s >= t { std::ptr::write_bytes(a, 0, len); return 0; }
+        std::ptr::write_bytes(a, 0, s - a as usize);
+        std::ptr::write_bytes(t as *mut u8, 0, e - t);
+        if c::mmap(s as *mut u8, t - s, 3, 0x1052, -1, 0) as usize == s { 0 } else { std::ptr::write_bytes(s as *mut u8, 0, t - s); 0 }
+    }
 }
 
 /// Where objects begin: a bit for each four bytes of the heap

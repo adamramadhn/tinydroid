@@ -22,12 +22,16 @@ pub fn find() -> Option<String> {
     for n in NAMES { for d in path.split(':').filter(|d| !d.is_empty()) { let p = format!("{d}/{n}"); if there(&p) { return Some(itself(p)); } } }
     PLACES.iter().find(|p| there(p)).map(|p| p.to_string())
 }
+#[cfg(not(target_os = "macos"))]
+unsafe fn pair(p: &mut [RawFd; 2]) -> bool { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) == 0 }
+#[cfg(target_os = "macos")]
+unsafe fn pair(p: &mut [RawFd; 2]) -> bool { if libc::pipe(p.as_mut_ptr()) != 0 { return false; } for f in p.iter() { libc::fcntl(*f, libc::F_SETFD, libc::FD_CLOEXEC); } true }
 pub struct Proc { child: Child, r: RawFd, w: RawFd }
 impl Proc {
     pub fn start(exe: &str, args: &[String]) -> Result<Proc, String> {
         use std::os::unix::process::CommandExt;
         let (mut a, mut b) = ([0; 2], [0; 2]);
-        unsafe { if libc::pipe2(a.as_mut_ptr(), libc::O_CLOEXEC) != 0 || libc::pipe2(b.as_mut_ptr(), libc::O_CLOEXEC) != 0 { return Err(std::io::Error::last_os_error().to_string()); } }
+        unsafe { if !pair(&mut a) || !pair(&mut b) { return Err(std::io::Error::last_os_error().to_string()); } }
         let mut c = Command::new(exe);
         c.args(args).stdin(Stdio::null()).stdout(Stdio::null());
         if std::env::var("TINYDROID_WEB_LOG").is_err() { c.stderr(Stdio::null()); }
@@ -83,6 +87,13 @@ impl Proc {
 }
 impl Drop for Proc { fn drop(&mut self) { self.hang_up(); } }
 /// Memory of this process and its children that nobody else uses, in KiB
+#[cfg(target_os = "macos")]
+pub fn kb(pid: u32) -> u64 {
+    let (mut mine, mut i) = (vec![pid as i32], 0);
+    while i < mine.len() { let mut l = [0i32; 256]; let n = unsafe { libc::proc_listchildpids(mine[i], l.as_mut_ptr() as *mut _, 1024) }.clamp(0, 256) as usize; mine.extend(l[..n].iter().filter(|p| **p > 0)); i += 1; }
+    mine.iter().map(|p| { let mut r: libc::rusage_info_v4 = unsafe { std::mem::zeroed() }; if unsafe { libc::proc_pid_rusage(*p, libc::RUSAGE_INFO_V4, &mut r as *mut _ as *mut _) } == 0 { r.ri_phys_footprint >> 10 } else { 0 } }).sum()
+}
+#[cfg(not(target_os = "macos"))]
 pub fn kb(pid: u32) -> u64 {
     let mut all: Vec<(u32, u32)> = vec![];
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {

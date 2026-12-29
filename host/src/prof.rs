@@ -131,7 +131,7 @@ pub fn cpu(on: bool, path: &str, java: &dyn Fn(u64) -> Option<String>) {
         }
         // (a timer of the kernel that looks at the work done comes only every four milliseconds)
         TICKS.store(on, Ordering::Relaxed);
-        if on { let me = libc::pthread_self(); let mut c = 0; libc::pthread_getcpuclockid(me, &mut c); WORK.store(0, Ordering::Relaxed); std::thread::spawn(move || { let (mut was, mut first) = (0, 0); while TICKS.load(Ordering::Relaxed) {
+        if on { let me = libc::pthread_self(); let mut c = 0; #[cfg(not(target_os = "macos"))] libc::pthread_getcpuclockid(me, &mut c); /* (that of the whole process will do) */ #[cfg(target_os = "macos")] { c = libc::CLOCK_PROCESS_CPUTIME_ID; } WORK.store(0, Ordering::Relaxed); std::thread::spawn(move || { let (mut was, mut first) = (0, 0); while TICKS.load(Ordering::Relaxed) {
             libc::usleep(250);
             let mut t: libc::timespec = std::mem::zeroed();
             libc::clock_gettime(c, &mut t);

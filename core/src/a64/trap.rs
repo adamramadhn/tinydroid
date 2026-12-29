@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// Registers at the place of a fault, those for numbers in the order that the processor gives them.
 #[cfg(target_arch = "x86_64")]
 pub struct Regs { pub gp: [u64; 16], pub ip: u64, pub flags: u64, pub xmm: *const [u64; 2] }
+/// The same on a Mac: only what `fault` changes
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub struct Regs { pub x0: u64, pub sp: u64, pub pc: u64 }
 #[cfg(target_arch = "x86_64")]
 use super::jit::{me, HANDS};
 #[cfg(not(target_arch = "x86_64"))]
@@ -34,7 +37,7 @@ static AT: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
 static LAND: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
 pub fn address() -> u64 { AT[mine()].load(Relaxed) }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_os = "macos"))]
 const FELL: u64 = 0x6661_6c6c_656e_2121;
 #[cfg(target_arch = "x86_64")]
 extern "sysv64" { fn tinydroid_guard(f: extern "sysv64" fn(u64, u64) -> u64, a: u64, b: u64, save: *const AtomicU64) -> u64; fn tinydroid_guard1(f: extern "C" fn(u64) -> u64, a: u64, b: u64, save: *const AtomicU64) -> u64; fn tinydroid_land(); }
@@ -74,6 +77,30 @@ core::arch::global_asm!(
     "add rsp, 32", "pop rcx", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
     ".seh_endproc",
 );
+// A Mac's processor: x19 to x30 and the lower halves of v8 to v15 belong to whoever called. (`alt_entry`: the linker may not take the place for the start of something else.)
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+extern "C" { fn tinydroid_guard(f: extern "C" fn(u64, u64) -> u64, a: u64, b: u64, save: *const AtomicU64) -> u64; fn tinydroid_land(); }
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+core::arch::global_asm!(
+    ".globl _tinydroid_guard", ".p2align 2", "_tinydroid_guard:", ".cfi_startproc",
+    "stp x29, x30, [sp, #-176]!", "mov x29, sp", ".cfi_def_cfa w29, 176", ".cfi_offset w30, -168", ".cfi_offset w29, -176",
+    "stp x19, x20, [sp, #16]", "stp x21, x22, [sp, #32]", "stp x23, x24, [sp, #48]", "stp x25, x26, [sp, #64]", "stp x27, x28, [sp, #80]",
+    "stp d8, d9, [sp, #96]", "stp d10, d11, [sp, #112]", "stp d12, d13, [sp, #128]", "stp d14, d15, [sp, #144]",
+    "str x29, [x3]", "mov x9, x0", "mov x0, x1", "mov x1, x2", "blr x9",
+    ".globl _tinydroid_land", ".alt_entry _tinydroid_land", "_tinydroid_land:",
+    "ldp d14, d15, [sp, #144]", "ldp d12, d13, [sp, #128]", "ldp d10, d11, [sp, #112]", "ldp d8, d9, [sp, #96]",
+    "ldp x27, x28, [sp, #80]", "ldp x25, x26, [sp, #64]", "ldp x23, x24, [sp, #48]", "ldp x21, x22, [sp, #32]", "ldp x19, x20, [sp, #16]",
+    "ldp x29, x30, [sp], #176", "ret", ".cfi_endproc",
+);
+/// f(a, b), or None if that touched memory that is not there: then `address` says which.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub fn guard(f: extern "C" fn(u64, u64) -> u64, a: u64, b: u64) -> Option<u64> {
+    let land = &LAND[mine()];
+    let old = land.load(Relaxed);
+    let r = unsafe { tinydroid_guard(f, a, b, land) };
+    land.store(old, Relaxed);
+    if r == FELL { None } else { Some(r) }
+}
 /// f(a, b), or None if that touched memory that is not there: then `address` says which.
 #[cfg(target_arch = "x86_64")]
 pub fn guard(f: extern "sysv64" fn(u64, u64) -> u64, a: u64, b: u64) -> Option<u64> {
@@ -168,10 +195,29 @@ pub fn method(f: NativeFn, vm: &mut Vm, a: A) -> Option<NRes> {
     land.store(old, Relaxed);
     match r { 0 => Some(Ok(d.4)), 1 => Some(Err(d.5.take().unwrap())), _ => { h.store(n, Relaxed); None } }
 }
-#[cfg(not(target_arch = "x86_64"))]
+/// Any function in a guard. What it owns when it falls is lost.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub fn catch<T>(f: impl FnOnce() -> T) -> Option<T> {
+    struct D<F, T>(Option<F>, Option<T>, usize);
+    extern "C" fn go<T, F: FnOnce() -> T>(d: u64, _: u64) -> u64 { let d = unsafe { &mut *(d as *mut D<F, T>) }; let f = d.0.take().unwrap(); d.1 = held(d.2, f); 0 }
+    fn of<T, F: FnOnce() -> T>(_: &D<F, T>) -> extern "C" fn(u64, u64) -> u64 { go::<T, F> }
+    let k = mine();
+    let mut d = D(Some(f), None, k);
+    let old = HELD[k].load(Relaxed);
+    let r = guard(of(&d), &mut d as *mut _ as u64, 0);
+    // a fault goes past those who count
+    HELD[k].store(old, Relaxed);
+    r?;
+    d.1
+}
+/// The same for a method that Java calls. None: it fell.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[inline(always)]
+pub fn method(f: NativeFn, vm: &mut Vm, a: A) -> Option<NRes> { catch(|| f(vm, a)) }
+#[cfg(not(any(target_arch = "x86_64", target_os = "macos")))]
 #[inline(always)]
 pub fn method(f: NativeFn, vm: &mut Vm, a: A) -> Option<NRes> { Some(f(vm, a)) }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_os = "macos")))]
 pub fn catch<T>(f: impl FnOnce() -> T) -> Option<T> { Some(f()) }
 
 /// Nobody could help with a fault at `a`. True if the registers now lead to where somebody waits for it.
@@ -187,6 +233,18 @@ pub fn fault(r: &mut Regs, a: u64) -> bool {
     r.gp[0] = FELL;
     r.ip = tinydroid_land as usize as u64;
     r.flags &= !0x400;
+    true
+}
+
+/// Nobody could help with a fault at `a`. True if the registers now lead to where somebody waits for it.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub fn fault(r: &mut Regs, a: u64) -> bool {
+    let me = mine();
+    let l = LAND[me].load(Relaxed);
+    // another thread has another stack
+    if l == 0 || l.wrapping_sub(r.sp) > 64 << 20 { return false; }
+    AT[me].store(a, Relaxed);
+    *r = Regs { x0: FELL, sp: l, pc: tinydroid_land as *const () as usize as u64 };
     true
 }
 

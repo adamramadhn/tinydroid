@@ -10,8 +10,9 @@ pub struct Big<A: GlobalAlloc>(pub A);
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Big<A> {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 { let p = self.0.alloc(l); if l.size() >= SOME && !p.is_null() { return self.made(p, l, false); } p }
+    /// (macOS knows itself which big blocks are zeros without being written to)
     #[inline]
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if l.size() < BIG { return self.0.alloc_zeroed(l); } let p = self.0.alloc(l); if p.is_null() { p } else { self.made(p, l, true) } }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if l.size() < BIG || cfg!(target_os = "macos") { return self.0.alloc_zeroed(l); } let p = self.0.alloc(l); if p.is_null() { p } else { self.made(p, l, true) } }
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) { if l.size() >= BIG { crate::cold::spare(p as usize, l.size()); } self.0.dealloc(p, l) }
     #[inline]

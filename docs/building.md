@@ -65,6 +65,28 @@ To try it under Wine (`sudo apt install wine64 wine xvfb`):
     tools/dev/win.sh /tmp/data app.apk --script "wait 5000; shot /tmp/a.png"      # without a window
     Xvfb :77 -screen 0 1920x1080x24 & tools/dev/winshow.sh /tmp/data            # with one
 
+## macOS
+
+On a Mac with Apple silicon (tried on an M2 with macOS 27). Intel Macs are not supported. Xcode or its command line tools have to be there.
+
+    brew install openjdk@17 e2fsprogs ca-certificates
+    tools/dev/setup.sh
+    tools/dev/java.sh
+    cargo build --profile quick -p tinydroid
+    target/quick/tinydroid --serve 8080 --net
+
+`TOOLS=<folder>` puts Google's tools somewhere else than into your home folder. The tests also need `coreutils` (for `timeout`, with its `libexec/gnubin` in front in `PATH`) and `ld.lld`, from Homebrew's `lld` or the Android NDK.
+
+The part for macOS is `host/src/mac/`; the files and the browser page are those of `host/src/unix/`. What is different from Linux on x86-64:
+
+- **No JIT.** The translators write x86-64 code. On a Mac everything goes through the interpreters: Java, native code of apps and shaders. Apps that compute a lot, games above all, are much slower.
+- **No packer.** `cold.rs` packs single pages of 4 KiB, and a Mac has pages of 16 KiB. macOS compresses memory by itself.
+- **Maps of 4 KiB** are made out of pages of 16 KiB in `host/src/mac/linux.rs`: where an app itself puts neighbours with different rights into one page, that has the rights of both. So a wrong access next to memory that is in use may go unnoticed.
+- "clipboard" in the suite waits 20 ms for something that takes the interpreter longer the first time.
+- Programs with a fixed address below 4 GB do not start: macOS keeps that part of the address space closed. Android's own linker has not taken such programs since 5.0; only static ones are affected ("programs without a linker" in the suite fails because of it).
+- Links of the kind `org.example.app:/callback` do not come back from the browser, because macOS only gives them to app bundles.
+- The disk of a Mac usually does not tell upper from lower case in names of files. An app that has both `a` and `A` in one folder needs a volume that does.
+
 ## WebAssembly
 
     rustup target add wasm32-unknown-unknown

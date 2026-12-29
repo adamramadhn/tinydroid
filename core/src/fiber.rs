@@ -7,15 +7,24 @@ use std::ffi::c_void;
 const ROOM: usize = 8 << 20;
 pub type Work = unsafe extern "C" fn(*mut c_void);
 
-#[cfg(all(unix, target_arch = "x86_64"))]
+#[cfg(any(all(unix, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
 mod way {
     use super::*;
     // (saves where this stack is, goes on with the other one; what a function has to keep is on the stack that is left)
+    #[cfg(target_arch = "x86_64")]
     std::arch::global_asm!(
         ".globl tinydroid_swap", "tinydroid_swap:",
         "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15", "sub rsp, 8", "stmxcsr [rsp]", "fnstcw [rsp + 4]",
         "mov [rdi], rsp", "mov rsp, rsi",
         "ldmxcsr [rsp]", "fldcw [rsp + 4]", "add rsp, 8", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret");
+    #[cfg(target_arch = "aarch64")]
+    std::arch::global_asm!(
+        ".globl _tinydroid_swap", ".p2align 2", "_tinydroid_swap:",
+        "sub sp, sp, #176", "stp x19, x20, [sp]", "stp x21, x22, [sp, #16]", "stp x23, x24, [sp, #32]", "stp x25, x26, [sp, #48]", "stp x27, x28, [sp, #64]", "stp x29, x30, [sp, #80]",
+        "stp d8, d9, [sp, #96]", "stp d10, d11, [sp, #112]", "stp d12, d13, [sp, #128]", "stp d14, d15, [sp, #144]", "mrs x9, fpcr", "str x9, [sp, #160]",
+        "mov x9, sp", "str x9, [x0]", "mov sp, x1",
+        "ldr x9, [sp, #160]", "msr fpcr, x9", "ldp d14, d15, [sp, #144]", "ldp d12, d13, [sp, #128]", "ldp d10, d11, [sp, #112]", "ldp d8, d9, [sp, #96]",
+        "ldp x29, x30, [sp, #80]", "ldp x27, x28, [sp, #64]", "ldp x25, x26, [sp, #48]", "ldp x23, x24, [sp, #32]", "ldp x21, x22, [sp, #16]", "ldp x19, x20, [sp]", "add sp, sp, #176", "ret");
     extern "C" {
         fn tinydroid_swap(from: *mut usize, to: usize);
         fn mmap(at: *mut c_void, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
@@ -32,6 +41,14 @@ mod way {
             if at as isize == -1 { return None; }
             unsafe { mprotect(at, 4096, 0); }
             let mut s = Box::new(Stack { at, own: 0, back: 0 });
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                // as `tinydroid_swap` leaves one: all zeros but where to go on (the memory is new)
+                let p = (at as *mut u8).add(ROOM - 176) as *mut usize;
+                *p.add(11) = begin as *const () as usize;
+                s.own = p as usize;
+            }
+            #[cfg(target_arch = "x86_64")]
             unsafe {
                 // as `tinydroid_swap` leaves one: control words, six registers, where to go on, and nobody above (a function begins eight bytes off a multiple of 16)
                 let p = (at as *mut u8).add(ROOM - 88) as *mut usize;
@@ -75,7 +92,7 @@ mod way {
     impl Drop for Stack { fn drop(&mut self) { unsafe { DeleteFiber(self.own); } } }
     unsafe extern "system" fn begin(_: *mut c_void) { super::begin() }
 }
-#[cfg(not(any(windows, all(unix, target_arch = "x86_64"))))]
+#[cfg(not(any(windows, all(unix, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
 mod way {
     pub struct Stack;
     impl Stack { pub fn new() -> Option<Box<Stack>> { None } pub fn enter(&mut self) {} pub fn leave(&mut self) {} }
@@ -116,7 +133,7 @@ pub fn inside() -> bool { unsafe { !NOW.is_null() } }
 /// Whoever called `run` or `more` goes on; this one does when it is called again.
 pub fn aside() { unsafe { if let Some(f) = NOW.as_mut() { f.s.leave(); } } }
 
-#[cfg(all(test, any(windows, all(unix, target_arch = "x86_64"))))]
+#[cfg(all(test, any(windows, all(unix, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
 mod tests {
     use super::*;
     unsafe extern "C" fn count(p: *mut c_void) { let n = p as *mut f64; for _ in 0..3 { *n = (*n + 1.5) * 2.; aside(); } }
