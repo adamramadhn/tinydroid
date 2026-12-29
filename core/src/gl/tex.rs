@@ -249,7 +249,7 @@ pub enum Col { Bytes([u32; 8]), Floats([Fl; 4]) }
 /// Eight lanes that look at one level (and one face or slice each)
 #[inline(always)]
 unsafe fn level(t: &Snap, l: &Lv, u: &Fl, v: &Fl, extra: &In, linear: bool, off: [f32; 2], refer: Option<&Fl>, bl: &mut Blocks) -> Col {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if t.fast && off == [0.; 2] { return Col::Bytes(super::fast::texels8(t, l, u, v, linear)); }
     let (w, h): (Fl, Fl) = ([l.w as f32; 8], [l.h as f32; 8]);
     let (x0, x1, fx) = place(u, t.smp.wrap[0], &w, linear, off[0]);

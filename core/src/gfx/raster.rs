@@ -224,9 +224,9 @@ impl Mask {
 }
 /// Three box blurs, a close match for a gaussian.
 pub fn blur(d: &mut [u8], w: usize, h: usize, sigma: f32) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if super::wide::have() {
-        #[target_feature(enable = "avx2")]
+        #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
         unsafe fn with(d: &mut [u8], w: usize, h: usize, sigma: f32) { blur_(d, w, h, sigma) }
         return unsafe { with(d, w, h, sigma) };
     }

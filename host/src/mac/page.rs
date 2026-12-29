@@ -70,7 +70,7 @@ fn empty(a: usize, n: usize) {
 }
 pub fn ghosts() -> (usize, usize) { (0, 0) }
 pub fn block_pages() -> (usize, usize) { (0, 0) }
-static mut OLD: [std::mem::MaybeUninit<libc::sigaction>; 2] = [const { std::mem::MaybeUninit::uninit() }; 2];
+static mut OLD: [std::mem::MaybeUninit<libc::sigaction>; 3] = [const { std::mem::MaybeUninit::uninit() }; 3];
 /// Hear about memory that is not there. (macOS says SIGBUS for a page that is locked and SIGSEGV where nothing is.) Whoever listened before gets what is not ours: that is Rust,
 /// which looks for the end of a stack. So this runs on the stack that it has set aside.
 pub fn catch() {
@@ -80,17 +80,18 @@ pub fn catch() {
         s.sa_sigaction = fell as *const () as usize;
         s.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER | libc::SA_ONSTACK;
         #[allow(static_mut_refs)]
-        for (k, n) in [libc::SIGSEGV, libc::SIGBUS].into_iter().enumerate() { libc::sigaction(n, &s, OLD[k].as_mut_ptr()); }
+        for (k, n) in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL].into_iter().enumerate() { libc::sigaction(n, &s, OLD[k].as_mut_ptr()); }
     });
 }
 extern "C" fn fell(n: i32, i: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     use tinydroid_core::a64::trap;
     unsafe {
         let s = &mut (*(*(ctx as *mut libc::ucontext_t)).uc_mcontext).__ss;
+        if tinydroid_core::a64::jit::fell(&mut s.__x, &mut s.__pc, (*i).si_addr as u64) { return; }
         let mut r = trap::Regs { x0: s.__x[0], sp: s.__sp, pc: s.__pc };
-        if trap::fault(&mut r, (*i).si_addr as u64) { s.__x[0] = r.x0; s.__sp = r.sp; s.__pc = r.pc; return; }
+        if n != libc::SIGILL && trap::fault(&mut r, (*i).si_addr as u64) { s.__x[0] = r.x0; s.__sp = r.sp; s.__pc = r.pc; return; }
         // nobody waits for it: it happens again, and then it is for the one before
         #[allow(static_mut_refs)]
-        libc::sigaction(n, OLD[(n == libc::SIGBUS) as usize].as_ptr(), std::ptr::null_mut());
+        libc::sigaction(n, OLD[match n { libc::SIGSEGV => 0, libc::SIGBUS => 1, _ => 2 }].as_ptr(), std::ptr::null_mut());
     }
 }

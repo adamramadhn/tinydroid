@@ -17,11 +17,16 @@ pub const NOWHERE: u16 = u16::MAX;
 /// What a shader can see besides its registers
 pub struct Env<'a> { pub uni: &'a [u32], pub blk: &'a [(*const u8, usize)], pub tex: &'a [*const Snap], /* 1, or -1 if the next line is the one below */ pub up: f32 }
 
+/// Are there vectors of 32 bytes, or two of 16 that are as good (`lanes.rs`)?
 pub fn avx() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    { static A: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); return *A.get_or_init(|| std::env::var_os("TINYDROID_NOAVX").is_none() && std::is_x86_feature_detected!("avx2")); }
-    #[cfg(not(target_arch = "x86_64"))]
-    false
+    static A: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *A.get_or_init(|| {
+        #[cfg(target_arch = "x86_64")]
+        let there = std::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let there = cfg!(target_arch = "aarch64");
+        there && std::env::var_os("TINYDROID_NOAVX").is_none()
+    })
 }
 /// `TINYDROID_GL=slow`: everything goes the way it goes on machines without AVX2, to compare pictures.
 pub fn slow() -> bool { static A: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *A.get_or_init(|| std::env::var("TINYDROID_GL").map_or(false, |v| v.split(',').any(|x| x == "slow"))) }
@@ -30,15 +35,15 @@ pub const STRIDE: usize = 16;
 /// Run `code` for `n` times eight lanes. Register r lies at `r * st`, which is `STRIDE` where machine code may be part of it.
 /// `q`: in quads, with the second row `q` further on. `live`: lanes that count; false if none is left.
 pub unsafe fn run(code: &[Ins], tx: &[TexIns], r: *mut W, s: *const W, n: usize, st: usize, q: usize, live: *mut W, env: &Env, bl: &mut Blocks) -> bool {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if avx() { return run_avx(code, tx, r, s, n, st, q, live, env, bl); }
     run_any(code, tx, r, s, n, st, q, live, env, bl)
 }
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn run_avx(code: &[Ins], tx: &[TexIns], r: *mut W, s: *const W, n: usize, st: usize, q: usize, live: *mut W, env: &Env, bl: &mut Blocks) -> bool { go(code, tx, r, s, n, st, q, live, env, bl, |t, a, b| sample_avx(t, a, b)) }
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn sample_avx(t: &Snap, a: &Ask, b: &mut Blocks) { if t.fast && if a.texel { super::fast::texel(t, a) } else { a.off == [0; 3] && { super::fast::sample(t, a, b); true } } { return; } sample(t, a, b) }
 unsafe fn run_any(code: &[Ins], tx: &[TexIns], r: *mut W, s: *const W, n: usize, st: usize, q: usize, live: *mut W, env: &Env, bl: &mut Blocks) -> bool { go(code, tx, r, s, n, st, q, live, env, bl, |t, a, b| sample_any(t, a, b)) }
 unsafe fn sample_any(t: &Snap, a: &Ask, b: &mut Blocks) { sample(t, a, b) }
@@ -59,8 +64,11 @@ unsafe fn go(code: &[Ins], tx: &[TexIns], r: *mut W, s: *const W, n: usize, st: 
         macro_rules! f2 { ($x:ident, $y:ident => $e:expr) => { two!(u, v => { let ($x, $y) = (f(u), f(v)); b($e) }) } }
         match i.o {
             // a stretch of operations that has become machine code, see jit.rs
-            #[cfg(target_arch = "x86_64")]
-            O::Native => { let f: extern "sysv64" fn(*mut W, *const W, usize) = std::mem::transmute(i.a as usize | (i.b as usize) << 16 | (i.c as usize) << 32); f(r, s, n); }
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            O::Native => {
+                #[cfg(target_arch = "x86_64")] type Stretch = extern "sysv64" fn(*mut W, *const W, usize);
+                #[cfg(not(target_arch = "x86_64"))] type Stretch = extern "C" fn(*mut W, *const W, usize);
+                let f: Stretch = std::mem::transmute(i.a as usize | (i.b as usize) << 16 | (i.c as usize) << 32); f(r, s, n); }
             O::Mov => one!(x => x),
             O::Add => f2!(x, y => x + y), O::Sub => f2!(x, y => x - y), O::Mul => f2!(x, y => x * y), O::Div => f2!(x, y => x / y), O::Min => f2!(x, y => min(x, y)), O::Max => f2!(x, y => max(x, y)),
             O::Mad => three!(x, y, z => b(f(x) * f(y) + f(z))), O::Msub => three!(x, y, z => b(f(x) * f(y) - f(z))), O::Nmad => three!(x, y, z => b(f(z) - f(x) * f(y))),

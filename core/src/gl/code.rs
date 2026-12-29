@@ -14,7 +14,7 @@ pub struct Code {
     pub ins: Vec<(u32, u16)>, pub out: Vec<u16>,
     pub quads: bool, pub kills: bool, /* looks at uniforms or blocks while it runs */ pub looks: bool,
     /// keeps the machine code that is part of `run`
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub native: Option<super::jit::Native>,
 }
 /// How the numbers of a stage are called in the program
@@ -165,7 +165,7 @@ pub fn compile(s: &Stage, outs: &[V], names: &Names) -> Code {
     }
     c.nreg = free.len();
     c.out = outs.iter().map(|v| if *v == NO { NOWHERE } else if s.u[*v as usize] { slot[*v as usize] | SHARED } else { reg[*v as usize] }).collect();
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if let Some((run, nreg, n)) = super::jit::compile(&c.run, &c.tx, c.nreg, &c.out) { (c.run, c.nreg, c.native) = (run, nreg, Some(n)); }
     c.pre.shrink_to_fit();
     c.run.shrink_to_fit();

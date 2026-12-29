@@ -16,7 +16,7 @@ pub mod class;
 pub mod collate;
 pub mod crypto;
 pub mod dex;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod dj;
 pub mod fw;
 pub mod gfx;
@@ -40,6 +40,7 @@ pub mod layouts;
 pub mod interp;
 pub mod keymap;
 pub mod lang;
+pub mod lanes;
 pub mod loader;
 pub mod machine;
 pub mod natives;

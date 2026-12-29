@@ -552,8 +552,24 @@ mod x86 {
     #[target_feature(enable = "pclmulqdq")]
     pub unsafe fn clmul(a: u64, b: u64) -> V { st(_mm_clmulepi64_si128(ld([a, 0]), ld([b, 0]), 0)) }
 }
+/// The host has the same instructions as the guest.
+#[cfg(target_arch = "aarch64")]
+mod arm {
+    use std::arch::aarch64::*;
+    type V = [u64; 2];
+    pub fn there() -> bool { std::arch::is_aarch64_feature_detected!("aes") }
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes(op: u32, d: V, n: V) -> V {
+        let (d, n): (uint8x16_t, uint8x16_t) = std::mem::transmute((d, n));
+        std::mem::transmute(match op { 4 => vaeseq_u8(d, n), 5 => vaesdq_u8(d, n), 6 => vaesmcq_u8(n), _ => vaesimcq_u8(n) })
+    }
+    #[target_feature(enable = "aes")]
+    pub unsafe fn clmul(a: u64, b: u64) -> V { std::mem::transmute(vmull_p64(a, b)) }
+}
 /// Polynomial product of two 64-bit numbers.
 fn clmul(a: u64, b: u64) -> V {
+    #[cfg(target_arch = "aarch64")]
+    if arm::there() { return unsafe { arm::clmul(a, b) }; }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("pclmulqdq") { return unsafe { x86::clmul(a, b) }; }
     // ordinary products with holes in the numbers, so that carries fall into them
@@ -569,6 +585,8 @@ fn clmul(a: u64, b: u64) -> V {
 fn bytes(v: V) -> [u8; 16] { let mut b = [0; 16]; b[..8].copy_from_slice(&v[0].to_le_bytes()); b[8..].copy_from_slice(&v[1].to_le_bytes()); b }
 fn from(b: [u8; 16]) -> V { [u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap())] }
 fn aes(c: &mut Cpu, i: u32) {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(i >> 12 & 31, 4..=7) && arm::there() { c.v[rd(i)] = unsafe { arm::aes(i >> 12 & 31, c.v[rd(i)], c.v[rn(i)]) }; return; }
     #[cfg(target_arch = "x86_64")]
     if matches!(i >> 12 & 31, 4..=7) && is_x86_feature_detected!("aes") { c.v[rd(i)] = unsafe { x86::aes(i >> 12 & 31, c.v[rd(i)], c.v[rn(i)]) }; return; }
     aes_plain(c, i)

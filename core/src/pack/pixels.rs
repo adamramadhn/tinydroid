@@ -15,7 +15,7 @@
 //! Frames of a video that a decoder of the app keeps are planes: a byte for each sample, or two when it has ten bits (`pack_plane`). There a sample is nearly what is above it,
 //! too. How long a line is nobody tells us, but the page does: at the right distance it is like itself.
 use super::PAGE;
-use std::arch::x86_64::*;
+use crate::lanes::*;
 
 /// A page from `pack` never begins like that.
 pub const MARK: u16 = 1 << 15;
@@ -44,12 +44,12 @@ pub unsafe fn like_565(s: *const u8) -> bool {
 /// In each half: bit j of byte k changes places with bit k of byte j.
 #[inline(always)]
 unsafe fn turn(x: V) -> V {
-    let t = _mm_and_si128(_mm_xor_si128(x, _mm_srli_epi64(x, 7)), _mm_set1_epi64x(0x00aa_00aa_00aa_00aa));
-    let x = _mm_xor_si128(x, _mm_xor_si128(t, _mm_slli_epi64(t, 7)));
-    let t = _mm_and_si128(_mm_xor_si128(x, _mm_srli_epi64(x, 14)), _mm_set1_epi64x(0x0000_cccc_0000_cccc));
-    let x = _mm_xor_si128(x, _mm_xor_si128(t, _mm_slli_epi64(t, 14)));
-    let t = _mm_and_si128(_mm_xor_si128(x, _mm_srli_epi64(x, 28)), _mm_set1_epi64x(0x0000_0000_f0f0_f0f0));
-    _mm_xor_si128(x, _mm_xor_si128(t, _mm_slli_epi64(t, 28)))
+    let t = _mm_and_si128(_mm_xor_si128(x, _mm_srli_epi64::<7>(x)), _mm_set1_epi64x(0x00aa_00aa_00aa_00aa));
+    let x = _mm_xor_si128(x, _mm_xor_si128(t, _mm_slli_epi64::<7>(t)));
+    let t = _mm_and_si128(_mm_xor_si128(x, _mm_srli_epi64::<14>(x)), _mm_set1_epi64x(0x0000_cccc_0000_cccc));
+    let x = _mm_xor_si128(x, _mm_xor_si128(t, _mm_slli_epi64::<14>(t)));
+    let t = _mm_and_si128(_mm_xor_si128(x, _mm_srli_epi64::<28>(x)), _mm_set1_epi64x(0x0000_0000_f0f0_f0f0));
+    _mm_xor_si128(x, _mm_xor_si128(t, _mm_slli_epi64::<28>(t)))
 }
 /// Bytes of a kind next to each other instead of pixels, and back
 #[inline(always)]
@@ -79,14 +79,14 @@ unsafe fn part(a: V, b: V) -> [V; 2] {
 unsafe fn join(a: V, b: V) -> [V; 2] { [_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b)] }
 /// By how much each differs from the one before it; `l` is what came before these sixteen
 #[inline(always)]
-unsafe fn less(v: V, l: V) -> V { _mm_sub_epi8(v, _mm_alignr_epi8(v, l, 15)) }
+unsafe fn less(v: V, l: V) -> V { _mm_sub_epi8(v, _mm_alignr_epi8::<15>(v, l)) }
 /// 0, -1, 1, -2, 2 ... are 0, 1, 2, 3, 4 ...
 #[inline(always)]
 unsafe fn fold(d: V) -> V { _mm_xor_si128(_mm_add_epi8(d, d), _mm_cmpgt_epi8(_mm_setzero_si128(), d)) }
 /// How many bits the largest of them needs
 #[inline(always)]
 unsafe fn bits(z: V) -> usize {
-    let m = _mm_cvtsi128_si64(z) as u64 | _mm_extract_epi64(z, 1) as u64;
+    let m = _mm_cvtsi128_si64(z) as u64 | _mm_extract_epi64::<1>(z) as u64;
     let m = m | m >> 32;
     let m = m | m >> 16;
     8 - ((m | m >> 8) as u8).leading_zeros() as usize
@@ -101,7 +101,7 @@ unsafe fn split(v: [V; 2], l: &mut V, how: usize) -> [V; 2] {
     if how == EACH { let r = [less(v[0], *l), less(v[1], v[0])]; *l = v[1]; return r; }
     let [e, o] = part(v[0], v[1]);
     // the first ones of the pairs, and the second ones
-    if how == EVEN { let r = [less(e, *l), _mm_sub_epi8(o, e)]; *l = e; r } else { let r = [less(o, *l), _mm_sub_epi8(e, _mm_alignr_epi8(o, *l, 15))]; *l = o; r }
+    if how == EVEN { let r = [less(e, *l), _mm_sub_epi8(o, e)]; *l = e; r } else { let r = [less(o, *l), _mm_sub_epi8(e, _mm_alignr_epi8::<15>(o, *l))]; *l = o; r }
 }
 
 /// `None` if it takes more than `most` bytes.
@@ -157,17 +157,17 @@ static THERE: [[u8; 16]; 9] = { let mut t = [[0; 16]; 9]; let mut n = 0; while n
 /// Each is what all before it add up to.
 #[inline(always)]
 unsafe fn sums(d: V, l: V) -> V {
-    let d = _mm_add_epi8(d, _mm_slli_si128(d, 1));
-    let d = _mm_add_epi8(d, _mm_slli_si128(d, 2));
-    let d = _mm_add_epi8(d, _mm_slli_si128(d, 4));
-    _mm_add_epi8(_mm_add_epi8(d, _mm_slli_si128(d, 8)), end(l))
+    let d = _mm_add_epi8(d, _mm_slli_si128::<1>(d));
+    let d = _mm_add_epi8(d, _mm_slli_si128::<2>(d));
+    let d = _mm_add_epi8(d, _mm_slli_si128::<4>(d));
+    _mm_add_epi8(_mm_add_epi8(d, _mm_slli_si128::<8>(d)), end(l))
 }
 /// In the first word: these are 565
 const SMALL: u16 = 8;
 /// Sixteens of a page of them
 const MANY: usize = PAGE / 32;
 #[inline(always)]
-unsafe fn half(g: V) -> V { _mm_and_si128(_mm_srli_epi16(g, 1), _mm_set1_epi8(0x7f)) }
+unsafe fn half(g: V) -> V { _mm_and_si128(_mm_srli_epi16::<1>(g), _mm_set1_epi8(0x7f)) }
 /// `pack` for pixels of 16 bits
 ///
 /// # Safety
@@ -177,8 +177,8 @@ pub unsafe fn pack_565(s: *const u8, o: *mut u8, most: usize) -> Option<usize> {
     let load = |g: usize, less: bool| {
         let (a, b) = (_mm_loadu_si128(q.add(g * 2)), _mm_loadu_si128(q.add(g * 2 + 1)));
         let (five, six) = (_mm_set1_epi16(31), _mm_set1_epi16(63));
-        let gr = _mm_packus_epi16(_mm_and_si128(_mm_srli_epi16(a, 5), six), _mm_and_si128(_mm_srli_epi16(b, 5), six));
-        let (r, bl) = (_mm_packus_epi16(_mm_srli_epi16(a, 11), _mm_srli_epi16(b, 11)), _mm_packus_epi16(_mm_and_si128(a, five), _mm_and_si128(b, five)));
+        let gr = _mm_packus_epi16(_mm_and_si128(_mm_srli_epi16::<5>(a), six), _mm_and_si128(_mm_srli_epi16::<5>(b), six));
+        let (r, bl) = (_mm_packus_epi16(_mm_srli_epi16::<11>(a), _mm_srli_epi16::<11>(b)), _mm_packus_epi16(_mm_and_si128(a, five), _mm_and_si128(b, five)));
         if less { let h = half(gr); [gr, _mm_sub_epi8(r, h), _mm_sub_epi8(bl, h)] } else { [gr, r, bl] }
     };
     let mut cost = [0; 2];
@@ -220,7 +220,7 @@ unsafe fn unpack_565(s: *const u8, o: *mut u8, less: bool) {
         let [gr, r, b] = last;
         let h = if less { half(gr) } else { _mm_setzero_si128() };
         let (r, b, z) = (_mm_add_epi8(r, h), _mm_add_epi8(b, h), _mm_setzero_si128());
-        let of = |r: V, g: V, b: V| _mm_or_si128(_mm_or_si128(_mm_slli_epi16(r, 11), _mm_slli_epi16(g, 5)), b);
+        let of = |r: V, g: V, b: V| _mm_or_si128(_mm_or_si128(_mm_slli_epi16::<11>(r), _mm_slli_epi16::<5>(g)), b);
         let q = (o as *mut V).add(g * 2);
         _mm_storeu_si128(q, of(_mm_unpacklo_epi8(r, z), _mm_unpacklo_epi8(gr, z), _mm_unpacklo_epi8(b, z)));
         _mm_storeu_si128(q.add(1), of(_mm_unpackhi_epi8(r, z), _mm_unpackhi_epi8(gr, z), _mm_unpackhi_epi8(b, z)));
@@ -259,7 +259,7 @@ unsafe fn open<const MANY: usize>(s: *const u8, o: *mut u8, how: usize) {
             (v[k], last[k]) = match if k == 1 || k == 2 { how } else { EACH } {
                 EACH => { let b = sums(y, a); ([a, b], b) }
                 EVEN => (join(a, _mm_add_epi8(y, a)), a),
-                _ => (join(_mm_add_epi8(y, _mm_alignr_epi8(a, l, 15)), a), a),
+                _ => (join(_mm_add_epi8(y, _mm_alignr_epi8::<15>(a, l)), a), a),
             };
         }
         for h in 0..2 {
@@ -315,7 +315,7 @@ unsafe fn line(s: *const u8) -> usize {
             let p = s.add(PAGE / 2 + k * 248);
             sum = _mm_add_epi64(sum, _mm_sad_epu8(_mm_loadu_si128(p as *const V), _mm_loadu_si128(p.sub(d) as *const V)));
         }
-        let v = _mm_cvtsi128_si64(sum) as u64 + _mm_extract_epi64(sum, 1) as u64;
+        let v = _mm_cvtsi128_si64(sum) as u64 + _mm_extract_epi64::<1>(sum) as u64;
         if v < least { (best, least) = (d, v); }
     }
     best
@@ -326,7 +326,7 @@ unsafe fn load(p: *const u8) -> V { _mm_loadu_si128(p as *const V) }
 unsafe fn store(p: *mut u8, v: V) { _mm_storeu_si128(p as *mut V, v) }
 /// 0, -1, 1, -2 ... are 0, 1, 2, 3 ..., with two bytes
 #[inline(always)]
-unsafe fn fold_two(d: V) -> V { _mm_xor_si128(_mm_add_epi16(d, d), _mm_srai_epi16(d, 15)) }
+unsafe fn fold_two(d: V) -> V { _mm_xor_si128(_mm_add_epi16(d, d), _mm_srai_epi16::<15>(d)) }
 /// `pack` for a plane
 ///
 /// # Safety
@@ -338,11 +338,11 @@ pub unsafe fn pack_plane(s: *const u8, o: *mut u8, most: usize, two: bool) -> Op
         let v = load(s.add(i));
         let b = if two { 2 } else { 1 };
         let less = |a: V, b: V| if two { _mm_sub_epi16(a, b) } else { _mm_sub_epi8(a, b) };
-        if i < d || how == LEFT { return less(v, if i == 0 { let f = _mm_set1_epi16((s as *const i16).read_unaligned()); if two { _mm_alignr_epi8(v, f, 14) } else { _mm_alignr_epi8(v, _mm_shuffle_epi8(f, _mm_setzero_si128()), 15) } } else { load(s.add(i - b)) }); }
+        if i < d || how == LEFT { return less(v, if i == 0 { let f = _mm_set1_epi16((s as *const i16).read_unaligned()); if two { _mm_alignr_epi8::<14>(v, f) } else { _mm_alignr_epi8::<15>(v, _mm_shuffle_epi8(f, _mm_setzero_si128())) } } else { load(s.add(i - b)) }); }
         let e = less(v, load(s.add(i - d)));
         if how == ABOVE { return e; }
         // at the start of the second line there is nothing before it
-        less(e, if i == d { if two { _mm_slli_si128(e, 2) } else { _mm_slli_si128(e, 1) } } else { less(load(s.add(i - b)), load(s.add(i - b - d))) })
+        less(e, if i == d { if two { _mm_slli_si128::<2>(e) } else { _mm_slli_si128::<1>(e) } } else { less(load(s.add(i - b)), load(s.add(i - b - d))) })
     };
     // two sixteens as numbers without a sign; of samples with two bytes first the low bytes of all, then the high ones
     let pair = |i: usize, how: usize| { let (x, y) = (rest(i, how), rest(i + 16, how)); if two { part(fold_two(x), fold_two(y)) } else { [fold(x), fold(y)] } };
@@ -378,9 +378,9 @@ unsafe fn raw(p: &mut *const u8, n: usize) -> V {
 /// `sums` with two bytes
 #[inline(always)]
 unsafe fn sums_two(d: V, l: V) -> V {
-    let d = _mm_add_epi16(d, _mm_slli_si128(d, 2));
-    let d = _mm_add_epi16(d, _mm_slli_si128(d, 4));
-    _mm_add_epi16(_mm_add_epi16(d, _mm_slli_si128(d, 8)), _mm_shuffle_epi8(l, _mm_set1_epi16(0x0f0e)))
+    let d = _mm_add_epi16(d, _mm_slli_si128::<2>(d));
+    let d = _mm_add_epi16(d, _mm_slli_si128::<4>(d));
+    _mm_add_epi16(_mm_add_epi16(d, _mm_slli_si128::<8>(d)), _mm_shuffle_epi8(l, _mm_set1_epi16(0x0f0e)))
 }
 unsafe fn unpack_plane(s: *const u8, o: *mut u8, head: u16) {
     match ((head & 3) as usize, head & WIDE != 0) {
@@ -405,7 +405,7 @@ unsafe fn plane<const HOW: usize, const TWO: bool>(s: *const u8, o: *mut u8) {
         for (k, z) in v.into_iter().enumerate() {
             let i = g * 32 + k * 16;
             let one = _mm_set1_epi8(1);
-            let e = if TWO { _mm_xor_si128(_mm_srli_epi16(z, 1), _mm_sub_epi16(_mm_setzero_si128(), _mm_and_si128(z, _mm_set1_epi16(1)))) } else { _mm_xor_si128(half(z), _mm_sub_epi8(_mm_setzero_si128(), _mm_and_si128(z, one))) };
+            let e = if TWO { _mm_xor_si128(_mm_srli_epi16::<1>(z), _mm_sub_epi16(_mm_setzero_si128(), _mm_and_si128(z, _mm_set1_epi16(1)))) } else { _mm_xor_si128(half(z), _mm_sub_epi8(_mm_setzero_si128(), _mm_and_si128(z, one))) };
             let add = |a: V, b: V| if TWO { _mm_add_epi16(a, b) } else { _mm_add_epi8(a, b) };
             let v = if HOW == LEFT || i < d { last = if TWO { sums_two(e, last) } else { sums(e, last) }; last } else {
                 let up = load(o.add(i - d));

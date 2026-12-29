@@ -48,7 +48,11 @@ struct Row { last: u64, n: u32, ns: u64, worst: u64, late: u32 }
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub fn ticks() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
-#[cfg(not(target_arch = "x86_64"))]
+/// The counter of ARM64 is slow on some, 24 a microsecond: there each counts as 32, so that a nanosecond is not too small a part of one.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub fn ticks() -> u64 { let (t, f): (u64, u64); unsafe { core::arch::asm!("mrs {}, cntvct_el0", "mrs {}, cntfrq_el0", out(reg) t, out(reg) f, options(nomem, nostack, preserves_flags)) } if f < 100_000_000 { t << 5 } else { t } }
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub fn ticks() -> u64 { 0 }
 /// Who had the only turn for too long while something moved, and what that did to the main thread. Always counted: all but a few turns are short.
 #[derive(Default)]

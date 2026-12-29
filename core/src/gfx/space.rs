@@ -198,9 +198,9 @@ fn slow(d: &mut [u8], light: &[f32; 256], back: &[u8], w: &[f32; 9], pre: bool) 
 }
 /// The same for a picture that nothing shines through, as photos are: three numbers at a time, with what each value of a colour adds to them worked out before. Returns how many bytes
 /// are done: up to the first pixel that is not like that
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn quick(d: &mut [u8], light: &[f32; 256], back: &[u8], w: &[f32; 9]) -> usize {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     assert!(back.len() == 4096);
     if d.len() < 4096 { return 0; }
     // SSE2 is always there; `add` has 256 places for each colour, and what is looked up in `back` is between 0 and 4095
@@ -223,7 +223,7 @@ fn quick(d: &mut [u8], light: &[f32; 256], back: &[u8], w: &[f32; 9]) -> usize {
     }
     d.len() / 4 * 4
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn quick(_: &mut [u8], _: &[f32; 256], _: &[u8], _: &[f32; 9]) -> usize { 0 }
 
 // ---- numbers of 16 bits ----

@@ -12,8 +12,8 @@ This document explains the ideas and says in which files they are. [Building](bu
 |---|---|
 | `core/src/interp.rs`, `vm.rs`, `class.rs`, `dex.rs` | virtual machine for DEX code, threads and their scheduler |
 | `core/src/heap.rs`, `steps.rs`, `seeds.rs`, `visits.rs`, `moves.rs` | Java heap and garbage collector |
-| `core/src/dj/` | translator from DEX to x86-64 |
-| `core/src/a64/` | ARM64: interpreter, translator (`jit/`), system calls (`proc.rs`), functions of libc in Rust (`hle.rs`), `malloc` (`blocks.rs`), JNI |
+| `core/src/dj/` | translator from DEX to x86-64 and ARM64 (`arm.rs`) |
+| `core/src/a64/` | ARM64: interpreter, translator (`jit/`), direct execution on Apple silicon (`native.rs`), system calls (`proc.rs`), functions of libc in Rust (`hle.rs`), `malloc` (`blocks.rs`), JNI |
 | `core/src/hands.rs` | more processor cores for native code |
 | `core/src/fw/` | native side of the framework: `view.rs` screen, `pulse.rs` time of the frames, `input.rs`, `text.rs`, `res.rs`, `audio.rs`, `os.rs` |
 | `core/src/gfx/` | 2D drawing, fonts, picture files |
@@ -64,7 +64,7 @@ Which registers of a frame hold references is worked out when the garbage collec
 
 ### The translator
 
-All Java code starts in the interpreter (`interp.rs`). On x86-64, methods that do a lot of work are translated to machine code (`core/src/dj/`: `mod.rs` runs, counts, enters and leaves, `gen.rs` generates code). One rule holds everywhere: the result is the same as that of the interpreter, bit for bit, and what cannot be translated is left to it.
+All Java code starts in the interpreter (`interp.rs`). On x86-64 and on a Mac with Apple silicon, methods that do a lot of work are translated to machine code (`core/src/dj/`: `mod.rs` runs, counts, enters and leaves, `gen.rs` generates code). One rule holds everywhere: the result is the same as that of the interpreter, bit for bit, and what cannot be translated is left to it.
 
 - Finding hot methods costs nothing for each call. The interpreter works in portions of 2000 units, and whoever is working when a portion ends is noted. The translator starts only when the interpreter was busy for a tenth of a second within one second, so small apps never carry its memory. The threshold doubles with every 384 KB of code, up to a limit of 4 MB (`dj::room`; games get more).
 - The frame remains that of the interpreter, the values do not. As long as nobody else can look, values stay in 8 integer and 14 floating-point registers, across blocks and loops. An exit is one call followed by four bytes: which instruction, why, and where the list of values is that are not in the frame yet. `land` writes them there. So exceptions, the garbage collector, stack traces and thread switches need to know nothing about translated code.
@@ -102,13 +102,24 @@ To find mistakes, a development build knows these variables:
 
 ### Interpreter and translator
 
-All code starts in the interpreter (`cpu.rs`, `simd.rs`, `fast.rs`). In a browser and on processors other than x86-64 it stays there. On x86-64, what runs often is translated (`core/src/a64/jit/`):
+All code starts in the interpreter (`cpu.rs`, `simd.rs`, `fast.rs`). In a browser it stays there. For Apple silicon see [below](#arm64-computers). On x86-64, what runs often is translated (`core/src/a64/jit/`):
 
 - A unit is a group of blocks that have been passed through before, at most 384 instructions, so that a loop does not leave the processor registers. Condition flags are computed only if somebody reads them. Targets that are known only at run time are looked up in a table without leaving translated code. An instruction that has no translation calls its function in the interpreter.
 - "Often" begins at 60 times and doubles with every 256 KB of code, up to 480. The space is a ring of 3 MB (64 MB for games); when it is full, the oldest 384 KB go, and what is still in use soon comes back.
 - The code lies in memory that is mapped twice, once for writing and once for executing. If the system refuses that, everything is interpreted.
 - Nearly all vector instructions have a translation (`jit/vec.rs`), and some pairs that often come together are done at once. `tests/neon.sh` measures real decoders.
 - The result is the same as the interpreter's, bit for bit. `jit/test.rs` compares the two with random programs, and the interpreter was compared with QEMU. NaN values differ between Arm and x86, but every such case makes x86 report "invalid"; that report becomes a fault, and the interpreter repeats the instruction (`fpu.rs`).
+
+### ARM64 computers
+
+On a Mac with Apple silicon nothing pretends to be another processor:
+
+- `native.rs` copies the code of an app and runs it. Only what depends on its place (branches, `adr`, literals) or what an app may not do here (system calls, its thread pointer) is written anew. x18, which belongs to macOS, and x28 are lent from other registers for single instructions. Rare instructions are left to the interpreter. Short calls below 2000 instructions are interpreted.
+- `dj/arm.rs` gives `gen.rs` the operations that it has on x86-64, as ARM64 instructions. So there is one translator for Java and two processors.
+- `gl/jit.rs` writes NEON code, eight pixels per turn in pairs of registers.
+- `lanes.rs` has the SSE and AVX2 functions that the loops for pictures, video and packing are written with, made of NEON. Where the compiler does better with the plain loop, that is taken (`gfx/wide.rs`, `real`).
+
+`TINYDROID_JIT=0`, `TINYDROID_DEX=0` and `TINYDROID_NOAVX=1` turn these off, as on x86-64.
 
 ### The kernel that is not there
 
@@ -278,7 +289,7 @@ The renderer is in `core/src/gl/`. It needs no graphics card and no other librar
 - Commands are recorded. Vertices are computed at once, because the app may overwrite its data, and triangles are sorted into tiles of 64 by 64. `eglSwapBuffers` hands the recording to the compositor, which draws it tile by tile into its strips. Colour, depth and stencil exist for one tile only, so a screen needs no buffer of its own. The pixels of a whole screen are made only if somebody reads them.
 - Textures stay as they were sent: RGB565 stays 565, ETC1, ETC2 and EAC stay compressed. Pages of a large atlas that nobody has written take no memory.
 - There is never more than one sample for a pixel in memory. `GL_EXT_multisampled_render_to_texture` lets apps draw into a texture at once.
-- Shaders in GLSL ES 1.00 and 3.00 become a graph of scalar values (`lex.rs`, `parse.rs`, `lower.rs`, `ir.rs`, `code.rs`). Functions are inlined, short loops unrolled, branches become choices. What is the same for the whole picture is computed once, the rest for eight pixels at a time. With AVX2, straight pieces become machine code (`jit.rs`), and reading textures, testing depth and blending have loops of their own (`fast.rs`). Without AVX2 the result is the same, to the last bit.
+- Shaders in GLSL ES 1.00 and 3.00 become a graph of scalar values (`lex.rs`, `parse.rs`, `lower.rs`, `ir.rs`, `code.rs`). Functions are inlined, short loops unrolled, branches become choices. What is the same for the whole picture is computed once, the rest for eight pixels at a time. With AVX2 or on ARM64, straight pieces become machine code (`jit.rs`), and reading textures, testing depth and blending have loops of their own (`fast.rs`). Without AVX2 the result is the same, to the last bit.
 - Helper threads exist only while OpenGL is in use, three at most.
 - Native code can also draw into a window without OpenGL (`ANativeWindow`, `a64/ndk.rs`): RGBA, RGBX, RGB565, RGBA_1010102, YV12, NV21 and P010.
 

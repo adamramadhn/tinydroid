@@ -67,9 +67,9 @@ const BIT: i32 = 400;
 /// For tests: TINYDROID_ALONE=<so many us instead>, and then all that has no lock of its own shows
 fn whole() -> u64 { static W: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); *W.get_or_init(|| std::env::var("TINYDROID_ALONE").ok().and_then(|v| v.parse::<u64>().ok()).map_or(WHOLE, |v| v * 1000)) }
 /// Looking at the counter of the processor takes as long as a small native method, on some computers. So nobody does behind each of them as long as they come
-/// quicker than this (in ticks, about a microsecond), but only behind so many. After longer ones it is worth it every time. A long one may follow a quick one,
+/// quicker than this (in ticks, about a microsecond on x86-64; those of ARM64 are slower), but only behind so many. After longer ones it is worth it every time. A long one may follow a quick one,
 /// and then others than the front would be in its way: those look more often.
-const QUICK: u64 = 2500;
+const QUICK: u64 = if cfg!(target_arch = "aarch64") { 800 } else { 2500 };
 const ROW: u32 = 16;
 const SHORT: u32 = 3;
 impl Vm {
@@ -240,7 +240,7 @@ impl Vm {
     /// Is this turn over? Asked behind native methods; code without them ends by what it has done.
     #[inline(always)]
     pub fn late(&mut self) -> bool {
-        if cfg!(target_arch = "x86_64") { if self.fr.asks > 0 { self.fr.asks -= 1; return false; } return self.look(); }
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) { if self.fr.asks > 0 { self.fr.asks -= 1; return false; } return self.look(); }
         // here there is only the clock of the host, which takes longer
         self.fr.asks = self.fr.asks.wrapping_add(1);
         self.due != u64::MAX && self.fr.asks & 15 == 0 && self.host.now() >= self.due

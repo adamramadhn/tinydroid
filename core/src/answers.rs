@@ -52,19 +52,19 @@ fn place(k: u32, shift: u32) -> usize { (k.wrapping_mul(ODD) >> shift) as usize 
 /// Which word has `want` in its upper bits, and an answer below them, where numbers up to `end` fit?
 #[inline(always)]
 fn find(l: &[u32; 16], want: u32, end: u32) -> Option<usize> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         // 0 < (word ^ want) < end, four at a time: there is only a comparison with signs
         let (w, e, one) = (_mm_set1_epi32(want as i32), _mm_set1_epi32((end - 1 ^ 1 << 31) as i32), _mm_set1_epi32(i32::MAX));
         let four = |i: usize| _mm_cmpgt_epi32(e, _mm_add_epi32(_mm_xor_si128(_mm_loadu_si128(l.as_ptr().add(i * 4) as *const __m128i), w), one));
         let m = _mm_movemask_epi8(_mm_packs_epi16(_mm_packs_epi32(four(0), four(1)), _mm_packs_epi32(four(2), four(3))));
         if m == 0 { None } else { Some(m.trailing_zeros() as usize) }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     slow(l, want, end)
 }
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn slow(l: &[u32; 16], want: u32, end: u32) -> Option<usize> { l.iter().position(|w| (w ^ want).wrapping_sub(1) < end - 1) }
 
 impl Answers {

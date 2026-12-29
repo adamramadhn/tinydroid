@@ -44,15 +44,15 @@ pub fn info(d: &[u8]) -> Option<Info> {
     super::dib::info(d).map(|(w, h, mime, alpha)| Info { w, h, mime, alpha, ..Default::default() })
 }
 /// R, G, B, A with straight alpha -> pixels
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn whole_line(s: &[u8], o: &mut [u32]) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     let n = o.len() / 4 * 4;
     assert!(s.len() >= o.len() * 4);
     unsafe {
         let (z, solid, half) = (_mm_setzero_si128(), _mm_set1_epi32(0xff00_0000u32 as i32), _mm_set1_epi16(128));
         // (x * a + 128) * 257 / 65536 for each, and alpha is 255 times itself
-        let times = |v: __m128i, a: __m128i| { let a = _mm_shufflehi_epi16(_mm_shufflelo_epi16(a, 0xff), 0xff); let t = _mm_add_epi16(_mm_mullo_epi16(v, a), half); _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8) };
+        let times = |v: __m128i, a: __m128i| { let a = _mm_shufflehi_epi16::<0xff>(_mm_shufflelo_epi16::<0xff>(a)); let t = _mm_add_epi16(_mm_mullo_epi16(v, a), half); _mm_srli_epi16::<8>(_mm_add_epi16(t, _mm_srli_epi16::<8>(t))) };
         for k in (0..n).step_by(4) {
             let p = _mm_loadu_si128(s.as_ptr().add(k * 4) as *const _);
             let q = _mm_or_si128(p, solid);
@@ -62,7 +62,7 @@ fn whole_line(s: &[u8], o: &mut [u32]) {
     }
     plain_line(&s[n * 4..], &mut o[n..]);
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 use plain_line as whole_line;
 fn plain_line(s: &[u8], o: &mut [u32]) { for (o, p) in o.iter_mut().zip(s.chunks_exact(4)) { *o = scale(u32::from_le_bytes([p[0], p[1], p[2], 255]), p[3] as u32); } }
 fn solid_line(s: &[u8], o: &mut [u32]) { for (o, p) in o.iter_mut().zip(s.chunks_exact(3)) { *o = u32::from_le_bytes([p[0], p[1], p[2], 255]); } }
@@ -71,13 +71,13 @@ pub fn thin(s: &[u8]) -> Vec<u8> {
     let mut v = vec![0u8; s.len() / 4 * 2];
     #[allow(unused_mut)]
     let mut n = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         n = s.len() / 32 * 8;
         let (r, g, b) = (_mm_set1_epi32(0xf8), _mm_set1_epi32(0xfc00), _mm_set1_epi32(0xf8_0000));
         // the pack knows only numbers with a sign
-        let four = |p: *const u8| { let p = _mm_loadu_si128(p as *const _); let v = _mm_or_si128(_mm_or_si128(_mm_slli_epi32(_mm_and_si128(p, r), 8), _mm_srli_epi32(_mm_and_si128(p, g), 5)), _mm_srli_epi32(_mm_and_si128(p, b), 19)); _mm_srai_epi32(_mm_slli_epi32(v, 16), 16) };
+        let four = |p: *const u8| { let p = _mm_loadu_si128(p as *const _); let v = _mm_or_si128(_mm_or_si128(_mm_slli_epi32::<8>(_mm_and_si128(p, r)), _mm_srli_epi32::<5>(_mm_and_si128(p, g))), _mm_srli_epi32::<19>(_mm_and_si128(p, b))); _mm_srai_epi32::<16>(_mm_slli_epi32::<16>(v)) };
         for k in (0..n).step_by(8) { let p = s.as_ptr().add(k * 4); _mm_storeu_si128(v.as_mut_ptr().add(k * 2) as *mut _, _mm_packs_epi32(four(p), four(p.add(16)))); }
     }
     for (o, p) in v[n * 2..].chunks_exact_mut(2).zip(s[n * 4..].chunks_exact(4)) { o.copy_from_slice(&(to565(u32::from_le_bytes([p[0], p[1], p[2], p[3]])) as u16).to_le_bytes()); }
@@ -89,9 +89,9 @@ fn unfilter(f: u8, bpp: usize, cur: &mut [u8], prev: &[u8]) {
         (2, _) => for (c, p) in cur.iter_mut().zip(prev) { *c = c.wrapping_add(*p); },
         (1, 3) => near::<3>(cur, prev, |a, _, _| a), (1, 4) => near::<4>(cur, prev, |a, _, _| a),
         (3, 3) => near::<3>(cur, prev, mean), (3, 4) => near::<4>(cur, prev, mean),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         (4, 3) => paeth::<3>(cur, prev),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         (4, 4) => paeth::<4>(cur, prev),
         (1 | 3 | 4, _) => for k in 0..cur.len() {
             let (a, c) = if k >= bpp { (cur[k - bpp], prev[k - bpp]) } else { (0, 0) };
@@ -108,9 +108,9 @@ fn near<const N: usize>(cur: &mut [u8], prev: &[u8], f: impl Fn(u8, u8, u8) -> u
     for (x, b) in cur.chunks_exact_mut(N).zip(prev.chunks_exact(N)) { for k in 0..N { a[k] = x[k].wrapping_add(f(a[k], b[k], c[k])); c[k] = b[k]; } x.copy_from_slice(&a); }
 }
 /// All bytes of a pixel together
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn paeth<const N: usize>(cur: &mut [u8], prev: &[u8]) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     unsafe {
         let z = _mm_setzero_si128();
         let get = |s: &[u8]| { let mut v = [0u8; 4]; v[..N].copy_from_slice(s); _mm_cvtsi32_si128(i32::from_le_bytes(v)) };

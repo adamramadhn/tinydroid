@@ -15,10 +15,10 @@ pub mod draw;
 pub mod etc;
 pub mod exec;
 pub mod ir;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod fast;
 pub mod host;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod jit;
 pub mod lex;
 pub mod lower;
@@ -106,7 +106,7 @@ impl Texture {
         if s.f.class() == Class::Ints { smp.min = false; smp.mag = false; }
         s.smp = smp;
         if self.swz != [0, 1, 2, 3] { s.swz = Some(self.swz); s.opaque = false; }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         { s.fast = fast::fits(&s); }
         let s = Rc::new(s);
         if other.is_none() { self.snap = Some(s.clone()); }

@@ -5,14 +5,14 @@
 /// Red, green, blue as the device has them, to blue, green, red. Neither has to lie at a multiple of four.
 pub unsafe fn turn(from: *const u8, to: *mut u8, n: usize) {
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         let (ga, low) = (_mm_set1_epi32(0xff00_ff00u32 as i32), _mm_set1_epi32(0xff));
         while i + 4 <= n {
             let v = _mm_loadu_si128(from.add(i * 4) as *const __m128i);
-            let r = _mm_slli_epi32(_mm_and_si128(v, low), 16);
-            let b = _mm_and_si128(_mm_srli_epi32(v, 16), low);
+            let r = _mm_slli_epi32::<16>(_mm_and_si128(v, low));
+            let b = _mm_and_si128(_mm_srli_epi32::<16>(v), low);
             _mm_storeu_si128(to.add(i * 4) as *mut __m128i, _mm_or_si128(_mm_and_si128(v, ga), _mm_or_si128(r, b)));
             i += 4;
         }
@@ -97,15 +97,15 @@ impl Fit {
 fn mix(a: &[u32], b: &[u32], j: u16, k: u16, o: &mut [u32]) {
     let n = o.len().min(a.len()).min(b.len());
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         let (z, half, j, k) = (_mm_setzero_si128(), _mm_set1_epi16(128), _mm_set1_epi16(j as i16), _mm_set1_epi16(k as i16));
         while i + 4 <= n {
             let (p, q) = (_mm_loadu_si128(a.as_ptr().add(i) as *const __m128i), _mm_loadu_si128(b.as_ptr().add(i) as *const __m128i));
             let lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(p, z), j), _mm_mullo_epi16(_mm_unpacklo_epi8(q, z), k));
             let hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(p, z), j), _mm_mullo_epi16(_mm_unpackhi_epi8(q, z), k));
-            _mm_storeu_si128(o.as_mut_ptr().add(i) as *mut __m128i, _mm_packus_epi16(_mm_srli_epi16(_mm_add_epi16(lo, half), 8), _mm_srli_epi16(_mm_add_epi16(hi, half), 8)));
+            _mm_storeu_si128(o.as_mut_ptr().add(i) as *mut __m128i, _mm_packus_epi16(_mm_srli_epi16::<8>(_mm_add_epi16(lo, half)), _mm_srli_epi16::<8>(_mm_add_epi16(hi, half))));
             i += 4;
         }
     }
@@ -115,9 +115,9 @@ fn mix(a: &[u32], b: &[u32], j: u16, k: u16, o: &mut [u32]) {
 fn add(a: &[u32], k: u16, first: bool, sum: &mut [u32]) {
     let n = a.len();
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         let (z, k) = (_mm_setzero_si128(), _mm_set1_epi16(k as i16));
         while i + 4 <= n {
             let p = _mm_loadu_si128(a.as_ptr().add(i) as *const __m128i);
@@ -134,13 +134,13 @@ fn add(a: &[u32], k: u16, first: bool, sum: &mut [u32]) {
 fn done(sum: &[u32], o: &mut [u32]) {
     let n = o.len();
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         let half = _mm_set1_epi16(128);
         while i + 4 <= n {
             let p = sum.as_ptr().add(i * 2) as *const __m128i;
-            let f = |v| _mm_srli_epi16(_mm_add_epi16(v, half), 8);
+            let f = |v| _mm_srli_epi16::<8>(_mm_add_epi16(v, half));
             _mm_storeu_si128(o.as_mut_ptr().add(i) as *mut __m128i, _mm_packus_epi16(f(_mm_loadu_si128(p)), f(_mm_loadu_si128(p.add(1)))));
             i += 4;
         }

@@ -5,6 +5,7 @@ pub mod browser;
 pub mod fs;
 #[path = "../unix/gl.rs"]
 pub mod gl;
+pub mod code;
 pub mod linux;
 pub mod link;
 pub mod one;
@@ -12,7 +13,22 @@ pub mod page;
 pub mod sock;
 use std::os::fd::AsRawFd;
 
+/// The allocator of macOS keeps the pages of what was given back, hundreds of megabytes after a busy minute, and nothing that a program can call makes it let go
+/// (`malloc_zone_pressure_relief` does nothing since it has new insides). It has a way that does not keep them, but only asks for that before a program begins.
+/// So this one begins once more, as the same process. Whoever has set the variable, to whatever, knows better.
+fn thrifty() {
+    use std::os::unix::process::CommandExt;
+    const HOW: &str = "MallocSpaceEfficient";
+    if std::env::var_os(HOW).is_some() { return; }
+    let Ok(p) = std::env::current_exe() else { return };
+    let mut a = std::env::args_os();
+    let mut c = std::process::Command::new(p);
+    if let Some(n) = a.next() { c.arg0(n); }
+    // (it only comes back if that did not work: then it is as it was)
+    let _ = c.args(a).env(HOW, "1").exec();
+}
 pub fn init() {
+    thrifty();
     page::catch();
     // apps have hundreds of files open, and here a program may have 256 unless it asks for more (and gets nothing if it asks for more than OPEN_MAX)
     unsafe { let mut l: libc::rlimit = std::mem::zeroed(); if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < 10240 { l.rlim_cur = l.rlim_max.min(10240); libc::setrlimit(libc::RLIMIT_NOFILE, &l); } }

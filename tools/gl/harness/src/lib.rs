@@ -3,6 +3,8 @@
 mod gl;
 #[path = "../../../../core/src/ghost.rs"]
 pub mod ghost;
+#[path = "../../../../core/src/lanes.rs"]
+pub mod lanes;
 #[path = "../../../../core/src/video.rs"]
 pub mod video;
 #[path = "../../../../core/src/h265/mod.rs"]

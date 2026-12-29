@@ -1,7 +1,7 @@
 //! The inner loops for x86-64, up to 16 samples at a time. SSE4.1 is there on every one that this program is built for (.cargo/config.toml).
 //! Every function first makes sure of what it is going to read and write, once for all lines.
 use super::*;
-use std::arch::x86_64::*;
+use crate::lanes::*;
 
 #[inline(always)] unsafe fn load(p: *const u8) -> __m128i { _mm_loadu_si128(p as *const __m128i) }
 #[inline(always)] unsafe fn low(p: *const u8) -> __m128i { _mm_loadl_epi64(p as *const __m128i) }

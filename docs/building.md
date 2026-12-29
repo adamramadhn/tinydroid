@@ -79,10 +79,13 @@ On a Mac with Apple silicon (tried on an M2 with macOS 27). Intel Macs are not s
 
 The part for macOS is `host/src/mac/`; the files and the browser page are those of `host/src/unix/`. What is different from Linux on x86-64:
 
-- **No JIT.** The translators write x86-64 code. On a Mac everything goes through the interpreters: Java, native code of apps and shaders. Apps that compute a lot, games above all, are much slower.
+- **Everything is ARM64.** Native code of apps is not translated: it runs as it is, copied (`a64/native.rs`). Java and shaders become ARM64 code, and loops written for SSE and AVX2 use NEON (see [architecture.md](architecture.md#arm64-computers)).
+- **One core for native code.** The other hands (`hands.rs`) only exist on x86-64. Helper threads for drawing are there.
+- **No kept code.** Translated Java is made anew at every start: macOS does not execute pages of a file that nobody has signed. Which methods are worth it is remembered.
 - **No packer.** `cold.rs` packs single pages of 4 KiB, and a Mac has pages of 16 KiB. macOS compresses memory by itself.
+- **It starts twice**, as the same process, to set `MallocSpaceEfficient=1`: otherwise the allocator of macOS keeps what was given back. `MallocSpaceEfficient=0` in the environment prevents that.
 - **Maps of 4 KiB** are made out of pages of 16 KiB in `host/src/mac/linux.rs`: where an app itself puts neighbours with different rights into one page, that has the rights of both. So a wrong access next to memory that is in use may go unnoticed.
-- "clipboard" in the suite waits 20 ms for something that takes the interpreter longer the first time.
+- "letters" in the suite expects a computer that is set to the United States: `LC_ALL=en_US.UTF-8 tests/suite.sh`.
 - Programs with a fixed address below 4 GB do not start: macOS keeps that part of the address space closed. Android's own linker has not taken such programs since 5.0; only static ones are affected ("programs without a linker" in the suite fails because of it).
 - Links of the kind `org.example.app:/callback` do not come back from the browser, because macOS only gives them to app bundles.
 - The disk of a Mac usually does not tell upper from lower case in names of files. An app that has both `a` and `A` in one folder needs a volume that does.

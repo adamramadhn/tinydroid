@@ -167,12 +167,12 @@ impl Scratch {
 }
 /// Draw tile number `ix`.
 pub unsafe fn tile(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: Option<&Out>, st: Option<&Out>) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if avx() { return tile_avx(p, ix, s, col, z, st); }
     tile_any(p, ix, s, col, z, st)
 }
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn tile_avx(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: Option<&Out>, st: Option<&Out>) { tile_go(p, ix, s, col, z, st) }
 unsafe fn tile_any(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: Option<&Out>, st: Option<&Out>) { tile_go(p, ix, s, col, z, st) }
 
@@ -227,7 +227,7 @@ unsafe fn load(b: &Buf, s: &mut Scratch, i: usize, o: &Out, ox: i32, oy: i32, w:
         let q = o.p.offset((oy + y) as isize * o.stride + (ox as usize * z) as isize);
         #[allow(unused_mut)]
         let mut done = 0;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if b.kind == Kind::Bytes && quickly() { done = super::fast::unpack(o.f, z as i32, q, s.col[i].0.as_mut_ptr().add(y as usize * T), w as usize); }
         for x in done..w as usize {
             let k = y as usize * T + x;
@@ -253,7 +253,7 @@ unsafe fn store(b: &Buf, s: &mut Scratch, i: usize, o: &Out, ox: i32, oy: i32, w
             F::Rgb8 => {
                 #[allow(unused_mut)]
                 let mut done = 0;
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 if quickly() { done = super::fast::three(c, q, n); }
                 for x in done..n { let p = *c.add(x); let e = q.add(x * 3); *e = p as u8; *e.add(1) = (p >> 8) as u8; *e.add(2) = (p >> 16) as u8; }
             }
@@ -407,7 +407,7 @@ unsafe fn quick(p: &Pass, d: &Draw, q: &Quick, g: &Geo, plane: &impl Fn(f64, f64
             let mk = if deepz { Some(s.mk.0.as_ptr()) } else { None };
             if even { if mk.is_none() && write.plain { std::slice::from_raw_parts_mut(colour.add(y as usize * T + l as usize), (r - l) as usize).fill(solid); continue; } s.row.0[(l & !7) as usize..(r + 7 & !7) as usize].fill(solid); }
             else { let mut x = l & !7;
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 if quickly() { x = r + 7 & !7; super::fast::tint(s.row.0.as_mut_ptr(), (l & !7) as usize, x as usize, y, &c, &two, &fixed, &wp, g.flat, &ad, true); }
                 while x < r { let e = colours(&c, &two, &fixed, &wp, g.flat, x, y); let e: [Fl; 4] = std::array::from_fn(|i| each!(k, e[i][k] + ad[i])); std::ptr::copy_nonoverlapping(pack8(&e).as_ptr(), s.row.0.as_mut_ptr().add(x as usize), 8); x += 8; } }
             write.line(s.row.0.as_ptr(), colour.add(y as usize * T), l, r, mk);
@@ -467,7 +467,7 @@ unsafe fn quick(p: &Pass, d: &Draw, q: &Quick, g: &Geo, plane: &impl Fn(f64, f64
         if !same { let t = q.t; let mut x = a; while x < e { let o = row.add(x); for k in 0..8 { let p = *o.add(k); let g = |c: usize| if t[c] == 4 { 255 } else { p >> (t[c] as u32 * 8) & 255 }; *o.add(k) = g(0) | g(1) << 8 | g(2) << 16 | g(3) << 24; } x += 8; } }
         if !known {
             let mut x = a;
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             if quickly() && (tame || !even) { if even { super::fast::times(row, a, e, &by); } else { super::fast::tint(row, a, e, y, &c, &two, &fixed, &wp, g.flat, &ad, false); } x = e; }
             while x < e {
                 let o = row.add(x);
@@ -533,7 +533,7 @@ unsafe fn line(t: &Snap, l: &Lv, linear: bool, u: f32, du: f32, v: f32, o: *mut 
         let end = x + dx * (n as i64 - 1);
         #[allow(unused_mut)]
         let mut done = 0;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if t.f == F::Rgba8 && x >= 0 && (0..=65536).contains(&dx) && end < 1 << 30 && quickly() { done = super::fast::steps(p as *const u32, x as i32, dx as i32, l.w, o, n); x += dx * done as i64; }
         if x >> 16 >= 0 && end >> 16 >= 0 && x >> 16 <= last && end >> 16 <= last { for k in done..n { *o.add(k) = read!(p, (x >> 16) as usize); x += dx; } } else { for k in done..n { *o.add(k) = read!(p, (x >> 16).clamp(0, last) as usize); x += dx; } }
         return true;
@@ -557,9 +557,9 @@ unsafe fn line(t: &Snap, l: &Lv, linear: bool, u: f32, du: f32, v: f32, o: *mut 
     }
     if t.f == F::Rgba8 && m >= 8 {
         let (p, q) = ((p as *const u32).add(lo as usize) as *const u8, (q as *const u32).add(lo as usize) as *const u8);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let done = fy != 0 && quickly() && { super::fast::rows(p as *const u32, q as *const u32, fy, m, buf.as_mut_ptr()); true };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let done = false;
         if fy == 0 { std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr() as *mut u8, m * 4); } else if !done {
             let (g, h) = (fy as u16, 256 - fy as u16);
@@ -570,7 +570,7 @@ unsafe fn line(t: &Snap, l: &Lv, linear: bool, u: f32, du: f32, v: f32, o: *mut 
     } else { for i in 0..m { let k = lo as usize + i; buf[i] = if fy == 0 { read!(p, k) } else { lerp1(read!(p, k), read!(q, k), fy) }; } }
     buf[m] = buf[m - 1];
     let inside = x0 >= 0 && end >= 0 && (x0.max(end) >> 16) <= last;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if quickly() && x0.abs().max(end.abs()) < 1 << 30 { super::fast::along(buf.as_ptr(), x0 as i32, dx as i32, lo as i32, last as i32, inside, o, n); return true; }
     let mut k = 0;
     while k < n {
@@ -613,7 +613,7 @@ unsafe fn turn(t: &Snap, l: &Lv, linear: bool, at: [f32; 2], d: [f32; 2], o: *mu
     let row = (l.row / 4) as i32;
     let p = l.p as *const u32;
     let rep = [t.smp.wrap[0] == Wrap::Repeat, t.smp.wrap[1] == Wrap::Repeat];
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if (inside || rep == [false; 2]) && quickly() { super::fast::across(p, row, size, x, dx, linear, inside, o, n); return true; }
     // a place in 0..size, whatever lies outside
     let back = |v: i32, i: usize| -> i32 { if rep[i] { v.rem_euclid(size[i]) } else { v.max(0).min(size[i] - 1) } };
@@ -667,7 +667,7 @@ impl Writer<'_> {
         let mask32 = if self.plain { !0 } else { self.mask };
         let force = if self.alpha { 0 } else { 0xff00_0000u32 };
         if self.plain && mk.is_none() && self.alpha { std::ptr::copy_nonoverlapping(s.add(l as usize), d.add(l as usize), (r - l) as usize); return; }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if self.quick { return super::fast::line(self, s, d, l, r, mk); }
         let pre = self.how == How::Pre;
         let sees = mask32 == !0 && !self.gone && matches!(self.how, How::Over | How::OverA | How::Pre);
@@ -763,7 +763,7 @@ unsafe fn shade(p: &Pass, d: &Draw, g: &Geo, plane: &impl Fn(f64, f64, f64) -> [
     let zlate = fr.depth != NOWHERE;
     // a shader that may leave out pixels: depth is written after it, and what is hidden now has to stay hidden until then
     let first = deep && !zlate && !(code.kills && (d.stencil.is_some() || d.ztest == Some(5)));
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if quickly() {
         // a stencil that nobody writes to may be asked before, too
         let keeps = d.stencil.map_or(true, |s| s.iter().all(|s| s.wmask == 0 || s.op == [0; 3]));
@@ -816,10 +816,10 @@ unsafe fn shade(p: &Pass, d: &Draw, g: &Geo, plane: &impl Fn(f64, f64, f64) -> [
     }
 }
 /// The same with AVX2
-#[cfg(target_arch = "x86_64")]
-#[inline] #[target_feature(enable = "avx2")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn shade8(p: &Pass, d: &Draw, g: &Geo, plane: &impl Fn(f64, f64, f64) -> [f32; 3], z: &[f32; 3], wp: &[f32; 3], s: &mut Scratch, first: bool) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     let fr = &*d.frag;
     let kills = fr.code.kills && fr.depth == NOWHERE && p.z.is_some() && d.ztest.is_some();
     let rows = if s.w.quads { 2 } else { 1 };
@@ -880,10 +880,10 @@ unsafe fn shade8(p: &Pass, d: &Draw, g: &Geo, plane: &impl Fn(f64, f64, f64) -> 
     }
 }
 /// Stencil and depth after the shader, for those that wait at place j; their depth is in `zr`.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn late(p: &Pass, d: &Draw, s: &mut Scratch, j: usize) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     let o = s.w.y[j] as usize * T + s.w.x[j] as usize;
     let (n, m) = (_mm256_loadu_si256(s.zr.0.as_ptr() as *const __m256i), s.live.as_mut_ptr().add(j) as *mut __m256i);
     let side = if p.st.is_some() { d.stencil.as_ref().map(|t| &t[!s.w.front[j] as usize]) } else { None };
@@ -909,7 +909,7 @@ unsafe fn flush(p: &Pass, s: &mut Scratch) {
             let mut m = s.live[j].0;
             if m == [0; 8] { continue; }
             if zlate { let v = fl(&value(fr.depth, regs, sh, j)); let zc: [u32; 8] = each!(k, (clamp(v[k], 0., 1.) * ZMAX + 0.5) as u32); for k in 0..8 { s.zr.0[k] = zc[k]; } } else { for k in 0..8 { s.zr.0[k] = s.w.z[j][k]; } }
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             if quickly() { late(p, d, s, j); continue; }
             tests(p, d, s.w.front[j], s, s.w.y[j] as i32, s.w.x[j] as i32, &mut m, zuse, true);
             s.live[j] = W(m);
@@ -926,7 +926,7 @@ unsafe fn flush(p: &Pass, s: &mut Scratch) {
         if b.kind == Kind::Bytes {
             let wr = Writer::new(m, b.f.alpha());
             let to = s.col.get_unchecked_mut(at).0.as_mut_ptr();
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             if wr.quick {
                 let from = std::array::from_fn(|k| if c[k] == NOWHERE { Src(&ZERO, 0) } else if c[k] & SHARED != 0 { Src(sh.add((c[k] & !SHARED) as usize), 0) } else { Src(regs.add(c[k] as usize * STRIDE), 1) });
                 super::fast::colours(&wr, &from, s.live.as_ptr(), n, &s.w.x, &s.w.y, to);

@@ -223,6 +223,15 @@ impl Asm {
     // ---- control ----
     pub fn ret(&mut self) { self.u8(0xc3); }
     pub fn int3(&mut self) { self.u8(0xcc); }
+    /// What only makes a difference where calls leave the way back in a register, and where code cannot begin anywhere (dj/arm.rs)
+    pub fn lr(&mut self) {}
+    pub fn unlr(&mut self) {}
+    pub fn ret_(&mut self) { self.ret(); }
+    pub fn even(&mut self) {}
+    /// Where the distance of the constant belongs that the newest instruction reads
+    pub fn hole(&self) -> usize { self.len() - 4 }
+    /// The distance at p leads to `to`.
+    pub fn link(&mut self, p: usize, to: usize) { let d = (to as i64 - p as i64 - 4) as i32; self.b[p..p + 4].copy_from_slice(&d.to_le_bytes()); }
     fn rel(&mut self, a: u64) { let d = a.wrapping_sub(self.here() + 4) as i64; debug_assert!(d as i32 as i64 == d); self.u32(d as u32); }
     pub fn jmp(&mut self, a: u64) { let d = a.wrapping_sub(self.here() + 2) as i64; if d as i8 as i64 == d { self.u8(0xeb); self.u8(d as u8); } else { self.u8(0xe9); self.rel(a); } }
     /// Always five bytes

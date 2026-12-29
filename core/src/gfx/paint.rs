@@ -412,7 +412,7 @@ impl Yuv {
                 let (from, to) = (lo >> s, ((hi + s as usize >> s) + s as usize).min(n));
                 let first = o + (ct >> s) * st + (cl >> s);
                 // the lines after these come from another place in memory that the processor does not guess
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 if f.turn == 0 { let far = iy + 2 + (step >> 16) as usize; if far < h { super::wide::soon(&f.px[first + far * st + from..][..to - from]); } }
                 let (a, b): (&[u8], &[u8]) = match f.turn {
                     0 => (&f.px[first + iy * st + from..][..to - from], &f.px[first + next * st + from..][..to - from]),
@@ -436,12 +436,12 @@ impl Yuv {
     }
     /// Colours for one line, whose chroma has half as many samples.
     fn line(&self, y: &[u8], u: &[u8], v: &[u8], out: &mut [u32]) {
-        #[cfg(target_arch = "x86_64")]
-        let at = unsafe { if super::wide::have() { super::wide::video(self.short(), y, u, v, out) } else { self.sixteens(y, u, v, out) } };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let at = unsafe { if super::wide::real() { super::wide::video(self.short(), y, u, v, out) } else { self.sixteens(y, u, v, out) } };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let at = 0;
-        #[cfg(target_arch = "x86_64")]
-        if super::wide::have() && at < out.len() && out.len() - at <= 48 {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if super::wide::real() && at < out.len() && out.len() - at <= 48 {
             // the last ones, with more behind them: between the last sample of chroma and the next one is the last one
             let n = out.len() - at;
             let (mut l, mut c, mut o) = ([0u8; 64], [[0u8; 41]; 2], [0u32; 64]);
@@ -454,12 +454,12 @@ impl Yuv {
         self.rest(y, u, v, out, at)
     }
     /// What `rest` works with: luma's offset and factor, V to red, U and V to green, U to blue
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn short(&self) -> [i16; 6] { [self.y0 as i16, (self.y >> 3) as i16, (self.rv >> 4) as i16, (self.gu >> 4) as i16, (self.gv >> 4) as i16, (self.bu >> 4) as i16] }
     /// As much of the line as there is in groups of sixteen, with the same numbers as `rest`; returns how much that is. Compilers do not make this of it by themselves.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe fn sixteens(&self, y: &[u8], u: &[u8], v: &[u8], out: &mut [u32]) -> usize {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         let (z, half, y0) = (_mm_setzero_si128(), _mm_set1_epi8(-128), _mm_set1_epi16(self.y0 as i16));
         let k = |v: i32, s: u32| _mm_set1_epi16((v >> s) as i16);
         let (ky, krv, kgu, kgv, kbu) = (k(self.y, 3), k(self.rv, 4), k(self.gu, 4), k(self.gv, 4), k(self.bu, 4));
@@ -470,17 +470,17 @@ impl Yuv {
             let p = s.as_ptr().add(at / 2);
             let a = |p: *const u8| _mm_unpacklo_epi8(z, _mm_xor_si128(_mm_loadl_epi64(p as *const __m128i), half));
             let a0 = a(p);
-            let m = _mm_add_epi16(_mm_srai_epi16(a0, 1), _mm_srai_epi16(a(p.add(1)), 1));
+            let m = _mm_add_epi16(_mm_srai_epi16::<1>(a0), _mm_srai_epi16::<1>(a(p.add(1))));
             (_mm_unpacklo_epi16(a0, m), _mm_unpackhi_epi16(a0, m))
         };
         while at + 16 <= out.len().min(y.len()) && at / 2 + 9 <= u.len().min(v.len()) {
             let l = _mm_loadu_si128(y.as_ptr().add(at) as *const __m128i);
-            let luma = |l: __m128i| _mm_add_epi16(_mm_mulhi_epi16(_mm_slli_epi16(_mm_sub_epi16(l, y0), 7), ky), eight);
+            let luma = |l: __m128i| _mm_add_epi16(_mm_mulhi_epi16(_mm_slli_epi16::<7>(_mm_sub_epi16(l, y0)), ky), eight);
             let (l0, l1) = (luma(_mm_unpacklo_epi8(l, z)), luma(_mm_unpackhi_epi8(l, z)));
             let ((u0, u1), (v0, v1)) = (wide(u, at), wide(v, at));
-            let red = |l, v| _mm_srai_epi16(_mm_add_epi16(l, _mm_mulhi_epi16(v, krv)), 4);
-            let green = |l, u, v| _mm_srai_epi16(_mm_sub_epi16(_mm_sub_epi16(l, _mm_mulhi_epi16(u, kgu)), _mm_mulhi_epi16(v, kgv)), 4);
-            let blue = |l, u| _mm_srai_epi16(_mm_add_epi16(l, _mm_mulhi_epi16(u, kbu)), 4);
+            let red = |l, v| _mm_srai_epi16::<4>(_mm_add_epi16(l, _mm_mulhi_epi16(v, krv)));
+            let green = |l, u, v| _mm_srai_epi16::<4>(_mm_sub_epi16(_mm_sub_epi16(l, _mm_mulhi_epi16(u, kgu)), _mm_mulhi_epi16(v, kgv)));
+            let blue = |l, u| _mm_srai_epi16::<4>(_mm_add_epi16(l, _mm_mulhi_epi16(u, kbu)));
             let (r, g, b) = (_mm_packus_epi16(red(l0, v0), red(l1, v1)), _mm_packus_epi16(green(l0, u0, v0), green(l1, u1, v1)), _mm_packus_epi16(blue(l0, u0), blue(l1, u1)));
             let a = _mm_set1_epi8(-1);
             let (rg0, rg1, ba0, ba1) = (_mm_unpacklo_epi8(r, g), _mm_unpackhi_epi8(r, g), _mm_unpacklo_epi8(b, a), _mm_unpackhi_epi8(b, a));
@@ -550,7 +550,7 @@ impl Turned {
         // clockwise: from the lowest line up, and to the right from line to line; otherwise the other way round
         let px = &f.px[first..first + (h - 1) * st + w];
         let mut i = 0;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if k == 16 { while i + 16 <= h {
             // the last line there goes first here, or the last column
             let (s, d) = (px.as_ptr(), self.d.as_mut_ptr());
@@ -566,9 +566,9 @@ impl Turned {
 }
 /// Bytes of two lines, `k` of 256 parts of the second
 fn mix(a: &[u8], b: &[u8], k: u16, half: u16, o: &mut [u8]) {
-    #[cfg(target_arch = "x86_64")]
-    let at = if super::wide::have() { unsafe { super::wide::mix(a, b, k, half, o) } } else { 0 };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let at = if super::wide::real() { unsafe { super::wide::mix(a, b, k, half, o) } } else { 0 };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let at = 0;
     mix_(&a[at..], &b[at..], k, half, &mut o[at..])
 }
@@ -648,8 +648,8 @@ impl Shader {
                 let t0 = g(inv.map(0.5, py));
                 let st = if affine { (m[0] * dx + m[3] * dy) / l } else { 0. };
                 if affine && st.abs() < 1e-7 { let c = look(t0); out.fill(c); return; }
-                #[cfg(target_arch = "x86_64")]
-                let out = if affine && self.tile == 0 { let four = out.len() & !3; let (a, b) = out.split_at_mut(four); unsafe { let most = if super::wide::have() { four & !7 } else { 0 }; if most > 0 { super::wide::ramp(&self.lut, t0, st, x, &mut a[..most]); } ramp4(&self.lut, t0, st, x + most as i32, &mut a[most..]); } for (i, o) in b.iter_mut().enumerate() { *o = look(t0 + st * (x + (four + i) as i32) as f32); } return; } else { out };
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                let out = if affine && self.tile == 0 { let four = out.len() & !3; let (a, b) = out.split_at_mut(four); unsafe { let most = if super::wide::real() { four & !7 } else { 0 }; if most > 0 { super::wide::ramp(&self.lut, t0, st, x, &mut a[..most]); } ramp4(&self.lut, t0, st, x + most as i32, &mut a[most..]); } for (i, o) in b.iter_mut().enumerate() { *o = look(t0 + st * (x + (four + i) as i32) as f32); } return; } else { out };
                 for (i, o) in out.iter_mut().enumerate() { *o = look(if affine { t0 + st * (x + i as i32) as f32 } else { g(inv.map(px + i as f32, py)) }); }
             }
             Kind::Radial(c, r) => for (i, o) in out.iter_mut().enumerate() { let p = inv.map(px + i as f32, py); *o = look(((p.0 - c.0).powi(2) + (p.1 - c.1).powi(2)).sqrt() / r); },
@@ -700,7 +700,7 @@ impl Shader {
                         return;
                     }
                     if fast { let line = |p: *const u8| -> &[u32] { unsafe { std::slice::from_raw_parts(p as *const u32, w) } }; return if whole { shift(line(top), p0.0.floor() as i32, out) } else { stretch(line(top), line(next), fv, x, step, out) }; }
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                     if !whole && step >= 0x9000 {
                         // the lines stay as they are, only what is looked at gets its full colours
                         let line = |p: *const u8| -> &[u16] { unsafe { std::slice::from_raw_parts(p as *const u16, w) } };
@@ -739,9 +739,9 @@ impl Shader {
     }
 }
 /// Colours of a ramp that ends with its last one, for as many pixels as `out` has, a multiple of four. The same numbers as one after the other
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 unsafe fn ramp4(lut: &[u32], t0: f32, st: f32, x: i32, out: &mut [u32]) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     assert!(lut.len() >= 256);
     let (z, one, k, h) = (_mm_setzero_ps(), _mm_set1_ps(1.), _mm_set1_ps(255.), _mm_set1_ps(0.5));
     let (a, b) = (_mm_set1_ps(t0), _mm_set1_ps(st));
@@ -769,16 +769,16 @@ fn shift(l: &[u32], x: i32, out: &mut [u32]) {
     rest[k..].fill(l[l.len() - 1]);
 }
 /// The middle of `stretch`, four pixels at a time: `out` has a multiple of that, and nothing lies outside of `t`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 unsafe fn some(t: &[u32], mut p: u32, step: u32, out: &mut [u32]) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     let z = _mm_setzero_si128();
     // a pixel and the next one, sixteen bits for each part, and how much of the second
-    let one = |p: u32| { let v = _mm_loadl_epi64(t.as_ptr().add((p >> 16) as usize) as *const __m128i); (_mm_unpacklo_epi8(v, z), _mm_shufflelo_epi16(_mm_cvtsi32_si128((p >> 8 & 255) as i32), 0)) };
+    let one = |p: u32| { let v = _mm_loadl_epi64(t.as_ptr().add((p >> 16) as usize) as *const __m128i); (_mm_unpacklo_epi8(v, z), _mm_shufflelo_epi16::<0>(_mm_cvtsi32_si128((p >> 8 & 255) as i32))) };
     let two = |p: u32, q: u32| {
         let ((a, f), (b, g)) = (one(p), one(q));
         let f = _mm_unpacklo_epi64(f, g);
-        _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi64(a, b), _mm_sub_epi16(_mm_set1_epi16(256), f)), _mm_mullo_epi16(_mm_unpackhi_epi64(a, b), f)), 8)
+        _mm_srli_epi16::<8>(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi64(a, b), _mm_sub_epi16(_mm_set1_epi16(256), f)), _mm_mullo_epi16(_mm_unpackhi_epi64(a, b), f)))
     };
     for o in out.chunks_exact_mut(4) {
         debug_assert!(((p.wrapping_add(step.wrapping_mul(3))) >> 16) as usize + 1 < t.len());
@@ -788,9 +788,9 @@ unsafe fn some(t: &[u32], mut p: u32, step: u32, out: &mut [u32]) {
     }
 }
 /// Two lines of 16 bits mixed and picked from as `stretch` does it, with the same numbers, but only those pixels that are wanted
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn pick(a: &[u16], b: &[u16], fv: u32, x: i64, step: i64, out: &mut [u32]) {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     let end = (a.len() as i64 - 1) << 16;
     let mix = |a: u32, b: u32, f: u32| { let g = 256 - f; let rb = ((a & 0xff00ff) * g + (b & 0xff00ff) * f) >> 8 & 0xff00ff; let ag = ((a >> 8 & 0xff00ff) * g + (b >> 8 & 0xff00ff) * f) & 0xff00ff00; rb | ag };
     let one = |x: i64| { let p = x.clamp(0, end); let i = (p >> 16) as usize; let k = (i + 1).min(a.len() - 1); let c = |i: usize| mix(from565(a[i] as u32), from565(b[i] as u32), fv); mix(c(i), c(k), (p >> 8 & 255) as u32) };
@@ -805,8 +805,8 @@ fn pick(a: &[u16], b: &[u16], fv: u32, x: i64, step: i64, out: &mut [u32]) {
         let (five, six) = (_mm_set1_epi16(31), _mm_set1_epi16(63));
         let two = |l: &[u16], i: usize| _mm_cvtsi32_si128((l.as_ptr().add(i) as *const i32).read_unaligned());
         let four = |l: &[u16], i: [usize; 4]| _mm_unpacklo_epi64(_mm_unpacklo_epi32(two(l, i[0]), two(l, i[1])), _mm_unpacklo_epi32(two(l, i[2]), two(l, i[3])));
-        let wide5 = |v: __m128i| _mm_or_si128(_mm_slli_epi16(v, 3), _mm_srli_epi16(v, 2));
-        let wide6 = |v: __m128i| _mm_or_si128(_mm_slli_epi16(v, 2), _mm_srli_epi16(v, 4));
+        let wide5 = |v: __m128i| _mm_or_si128(_mm_slli_epi16::<3>(v), _mm_srli_epi16::<2>(v));
+        let wide6 = |v: __m128i| _mm_or_si128(_mm_slli_epi16::<2>(v), _mm_srli_epi16::<4>(v));
         for o in out[k..k + m].chunks_exact_mut(4) {
             let p = [x, x + step, x + step * 2, x + step * 3];
             let i = p.map(|p| (p >> 16) as usize);
@@ -814,11 +814,11 @@ fn pick(a: &[u16], b: &[u16], fv: u32, x: i64, step: i64, out: &mut [u32]) {
             let h = p.map(|p| { let v = (p >> 8 & 255) as i32; v << 16 | (256 - v) });
             let h = _mm_set_epi32(h[3], h[2], h[1], h[0]);
             let (u, v) = (four(a, i), four(b, i));
-            let part = |u: __m128i, v: __m128i| _mm_srli_epi32(_mm_madd_epi16(_mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(u, g), _mm_mullo_epi16(v, f)), 8), h), 8);
-            let r = part(wide5(_mm_srli_epi16(u, 11)), wide5(_mm_srli_epi16(v, 11)));
-            let c = part(wide6(_mm_and_si128(_mm_srli_epi16(u, 5), six)), wide6(_mm_and_si128(_mm_srli_epi16(v, 5), six)));
+            let part = |u: __m128i, v: __m128i| _mm_srli_epi32::<8>(_mm_madd_epi16(_mm_srli_epi16::<8>(_mm_add_epi16(_mm_mullo_epi16(u, g), _mm_mullo_epi16(v, f))), h));
+            let r = part(wide5(_mm_srli_epi16::<11>(u)), wide5(_mm_srli_epi16::<11>(v)));
+            let c = part(wide6(_mm_and_si128(_mm_srli_epi16::<5>(u), six)), wide6(_mm_and_si128(_mm_srli_epi16::<5>(v), six)));
             let e = part(wide5(_mm_and_si128(u, five)), wide5(_mm_and_si128(v, five)));
-            let c = _mm_or_si128(_mm_or_si128(r, _mm_slli_epi32(c, 8)), _mm_or_si128(_mm_slli_epi32(e, 16), _mm_set1_epi32(0xff00_0000u32 as i32)));
+            let c = _mm_or_si128(_mm_or_si128(r, _mm_slli_epi32::<8>(c)), _mm_or_si128(_mm_slli_epi32::<16>(e), _mm_set1_epi32(0xff00_0000u32 as i32)));
             _mm_storeu_si128(o.as_mut_ptr() as *mut __m128i, c);
             x += step * 4;
         }
@@ -836,8 +836,8 @@ fn stretch(a: &[u32], b: &[u32], fv: u32, x: i64, step: i64, out: &mut [u32]) {
     let base = (lo as i64) << 16;
     let (a, b) = (&a[lo..hi], &b[lo..hi]);
     if fv == 0 { return pull(a, x - base, end - base, step, out); }
-    #[cfg(target_arch = "x86_64")]
-    if step >= SPARSE && super::wide::have() { return pull_(a, x - base, end - base, step, out, |i| mix1(a[i], b[i], fv), |p, o| unsafe { let k = o.len() & !7; super::wide::both(a, b, fv, p, step as u32, &mut o[..k]); k }); }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if step >= SPARSE && super::wide::real() { return pull_(a, x - base, end - base, step, out, |i| mix1(a[i], b[i], fv), |p, o| unsafe { let k = o.len() & !7; super::wide::both(a, b, fv, p, step as u32, &mut o[..k]); k }); }
     thread_local! { static T: RefCell<Vec<u32>> = Default::default(); }
     T.with(|t| {
         let mut t = t.borrow_mut();
@@ -849,7 +849,7 @@ fn stretch(a: &[u32], b: &[u32], fv: u32, x: i64, step: i64, out: &mut [u32]) {
     })
 }
 /// From this step on so few of the pixels of a line are looked at that the others are better not mixed
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const SPARSE: i64 = 0x14000;
 /// Four parts of two pixels, `f` of 256 of the second
 #[inline(always)]
@@ -862,9 +862,9 @@ fn mix1(a: u32, b: u32, f: u32) -> u32 {
 /// Pixels of a line at `x`, `step` apart, 16.16. `end`: the place of its last one; no other than what is asked for has to be in `t`.
 fn pull(t: &[u32], x: i64, end: i64, step: i64, out: &mut [u32]) {
     pull_(t, x, end, step, out, |i| t[i], |p, o| {
-        #[cfg(target_arch = "x86_64")]
-        unsafe { if super::wide::have() { let k = o.len() & !7; super::wide::some(t, p, step as u32, &mut o[..k]); return k; } let k = o.len() & !3; some(t, p, step as u32, &mut o[..k]); k }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        unsafe { if super::wide::real() { let k = o.len() & !7; super::wide::some(t, p, step as u32, &mut o[..k]); return k; } let k = o.len() & !3; some(t, p, step as u32, &mut o[..k]); k }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         { let _ = (p, o); 0 }
     })
 }
@@ -1159,7 +1159,7 @@ mod tests {
         }
     }    fn dice() -> impl FnMut() -> u64 { let mut r = 0x1234_5678_9abc_def1u64; move || { r ^= r << 13; r ^= r >> 7; r ^= r << 17; r } }
     /// With and without AVX2, both ways
-    fn ways(f: impl Fn(&str)) { f("as it comes"); #[cfg(target_arch = "x86_64")] super::super::wide::without(|| f("without AVX2")); }
+    fn ways(f: impl Fn(&str)) { f("as it comes"); #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] super::super::wide::without(|| f("without AVX2")); }
     /// Every width, both ends, many steps: two lines, mixed and picked from, are what one gets pixel by pixel.
     #[test]
     fn stretched_anywhere() {
@@ -1186,7 +1186,7 @@ mod tests {
     }
     /// The same from two lines of 16 bits
     #[test]
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn picked_anywhere() {
         ways(|how| {
             let mut next = dice();
@@ -1285,7 +1285,7 @@ mod tests {
                 let mut out = vec![0u32; w];
                 time(what, lines as usize, &mut |y| Yuv::of(&f).row(&f, step / 2, step * y as i64 + step / 2, step, &mut out));
             }
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             for (what, w, to) in [("16 bits, 1080 to 480", 1080usize, 480usize), ("16 bits, 640 to 480", 640, 480)] {
                 let px: Vec<u16> = (0..w * 256).map(|_| next() as u16).collect();
                 let mut out = vec![0u32; to];

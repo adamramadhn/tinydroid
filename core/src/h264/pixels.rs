@@ -139,12 +139,12 @@ pub fn add8(d: &mut [u8], o: usize, st: usize, c: &mut [i32]) {
 /// work on many neighbours, so x86-64 is told; for all others these are plain loops.
 #[derive(Clone, Copy)]
 struct V(Eight);
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+use crate::lanes::*;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 type Eight = __m128i;
 // SSE2 is there on every x86-64
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl V {
     #[inline(always)] fn all(v: i16) -> V { unsafe { V(_mm_set1_epi16(v)) } }
     #[inline(always)] fn from(b: [u8; 8]) -> V { unsafe { V(_mm_unpacklo_epi8(_mm_cvtsi64_si128(i64::from_le_bytes(b)), _mm_setzero_si128())) } }
@@ -154,15 +154,15 @@ impl V {
     /// Too big sums stay at the greatest number.
     #[inline(always)] fn plus(self, o: V) -> V { unsafe { V(_mm_adds_epi16(self.0, o.0)) } }
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl std::ops::Add for V { type Output = V; #[inline(always)] fn add(self, o: V) -> V { unsafe { V(_mm_add_epi16(self.0, o.0)) } } }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl std::ops::Sub for V { type Output = V; #[inline(always)] fn sub(self, o: V) -> V { unsafe { V(_mm_sub_epi16(self.0, o.0)) } } }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl std::ops::Mul for V { type Output = V; #[inline(always)] fn mul(self, o: V) -> V { unsafe { V(_mm_mullo_epi16(self.0, o.0)) } } }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 type Eight = [i16; 8];
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl V {
     #[inline(always)] fn all(v: i16) -> V { V([v; 8]) }
     #[inline(always)] fn from(b: [u8; 8]) -> V { V(b.map(|b| b as i16)) }
@@ -170,11 +170,11 @@ impl V {
     #[inline(always)] fn shr<const N: i32>(self) -> V { V(self.0.map(|v| v >> N)) }
     #[inline(always)] fn plus(self, o: V) -> V { V(std::array::from_fn(|i| self.0[i].saturating_add(o.0[i]))) }
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl std::ops::Add for V { type Output = V; #[inline(always)] fn add(self, o: V) -> V { V(std::array::from_fn(|i| self.0[i].wrapping_add(o.0[i]))) } }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl std::ops::Sub for V { type Output = V; #[inline(always)] fn sub(self, o: V) -> V { V(std::array::from_fn(|i| self.0[i].wrapping_sub(o.0[i]))) } }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl std::ops::Mul for V { type Output = V; #[inline(always)] fn mul(self, o: V) -> V { V(std::array::from_fn(|i| self.0[i].wrapping_mul(o.0[i]))) } }
 impl V {
     /// Samples; of a block that is less than 8 wide only those that it has
@@ -337,7 +337,7 @@ fn smooth<const STRONG: bool, const CHROMA: bool>(s: &mut Edge, a: &[i16; 16], b
     true
 }
 /// Rows of 8 become columns, and back. It is most of the work at vertical edges, and compilers do not see through it.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn columns(r: &[[u8; 8]; 16]) -> Edge {
     unsafe {
         let v: [__m128i; 16] = std::array::from_fn(|i| _mm_loadl_epi64(r[i].as_ptr() as *const __m128i));
@@ -349,9 +349,9 @@ fn columns(r: &[[u8; 8]; 16]) -> Edge {
         std::mem::transmute(e)
     }
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn columns(r: &[[u8; 8]; 16]) -> Edge { let mut e = [[0; 16]; 8]; for y in 0..16 { for x in 0..8 { e[x][y] = r[y][x]; } } e }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn lines(e: &Edge) -> [[u8; 8]; 16] {
     unsafe {
         let v: [__m128i; 8] = std::mem::transmute(*e);
@@ -364,7 +364,7 @@ fn lines(e: &Edge) -> [[u8; 8]; 16] {
         std::mem::transmute([half(|a, b| _mm_unpacklo_epi8(a, b)), half(|a, b| _mm_unpackhi_epi8(a, b))])
     }
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn lines(e: &Edge) -> [[u8; 8]; 16] { let mut r = [[0; 8]; 16]; for y in 0..16 { for x in 0..8 { r[y][x] = e[x][y]; } } r }
 /// Which 4x4 blocks have coefficients, a bit for each; those of the 8x8 transform fill a quarter.
 fn coded(p: &Info) -> u16 {

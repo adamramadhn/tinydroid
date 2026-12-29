@@ -1,6 +1,6 @@
 // Parts follow the Vector Class Library (Apache-2.0) and Cephes, see NOTICE
-//! Machine code for shaders on x86-64 processors with AVX2. Straight stretches of operations become one function each, which
-//! does all of them for eight lanes at a time in registers; pictures, jumps and rare functions stay with `exec.rs`, which
+//! Machine code for shaders on x86-64 processors with AVX2 and on ARM64. Straight stretches of operations become one function each, which
+//! does all of them for eight lanes at a time in registers (a value is two registers of ARM64, and each step is there twice); pictures, jumps and rare functions stay with `exec.rs`, which
 //! calls these functions like one more operation. The results are the same to the last bit.
 use super::exec::{Ins, NOWHERE, SHARED, STRIDE};
 use super::ir::O;
@@ -8,12 +8,14 @@ use super::math::b;
 use std::sync::Mutex;
 
 // ---- memory for code: every byte is there twice, to be written and to be run ----
-struct Mem { rw: usize, rx: usize, len: usize, /* free pieces: from, bytes */ free: Vec<(usize, usize)> }
-static MEM: Mutex<Mem> = Mutex::new(Mem { rw: 0, rx: 0, len: 0, free: vec![] });
+struct Mem { rw: usize, rx: usize, len: usize, /* free pieces: from, bytes */ free: Vec<(usize, usize)>, /* told of code that is new, where the processor does not see it by itself */ fresh: fn(usize, usize) }
+static MEM: Mutex<Mem> = Mutex::new(Mem { rw: 0, rx: 0, len: 0, free: vec![], fresh: |_, _| {} });
 /// So much is enough for the shaders of a few hundred programs; pages come when they are used.
 pub const ROOM: usize = 1 << 20;
 /// Somebody has made room for `len` bytes of code.
-pub fn provide(rw: usize, rx: usize, len: usize) { *MEM.lock().unwrap() = Mem { rw, rx, len, free: vec![(0, len)] }; }
+pub fn provide(rw: usize, rx: usize, len: usize) { provide_with(rw, rx, len, |_, _| {}); }
+/// The same, and `fresh(address, bytes)` makes the processor look at code again.
+pub fn provide_with(rw: usize, rx: usize, len: usize, fresh: fn(usize, usize)) { *MEM.lock().unwrap() = Mem { rw, rx, len, free: vec![(0, len)], fresh }; }
 /// Bytes that hold code at the moment
 pub fn used() -> usize { let m = MEM.lock().unwrap(); m.len - m.free.iter().map(|f| f.1).sum::<usize>() }
 /// The functions of one shader; their memory goes back with this.
@@ -35,10 +37,18 @@ fn place(code: &[u8]) -> Option<(Native, usize)> {
     let at = m.free[i].0;
     if m.free[i].1 == len { m.free.remove(i); } else { m.free[i].0 += len; m.free[i].1 -= len; }
     unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (m.rw + at) as *mut u8, code.len()); }
+    (m.fresh)(m.rx + at, code.len());
     Some((Native { at, len }, m.rx + at))
 }
 
 // ---- instructions ----
+/// Registers that hold values, and bytes that are worked on at once
+#[cfg(target_arch = "x86_64")]
+const HOLD: (usize, usize) = (16, 32);
+/// (value y is in v2y and v2y+1; v28 to v31 are for `Asm::step`)
+#[cfg(target_arch = "aarch64")]
+const HOLD: (usize, usize) = (14, 32);
+type Who = [u32; HOLD.0];
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rm { Y(u8), /* base register, distance */ M(u8, i32), /* constant of the pool */ P(u16) }
 const RDI: u8 = 7;
@@ -47,6 +57,9 @@ const RSI: u8 = 6;
 struct Asm { b: Vec<u8>, /* where a distance to the pool belongs, end of that instruction, constant */ fix: Vec<(usize, usize, u16)>, pool: Vec<u32> }
 impl Asm {
     fn constant(&mut self, v: u32) -> u16 { self.pool.iter().position(|p| *p == v).unwrap_or_else(|| { self.pool.push(v); self.pool.len() - 1 }) as u16 }
+}
+#[cfg(target_arch = "x86_64")]
+impl Asm {
     /// 256 bits; prefix (0, 66, F3, F2 as 0..3), map (0F, 0F38, 0F3A as 1..3), opcode, register, first source, second source
     fn v(&mut self, op: (u8, u8, u8), r: u8, v: u8, m: Rm, imm: Option<u8>) {
         let (pp, map, op) = op;
@@ -62,6 +75,110 @@ impl Asm {
             Rm::P(k) => { self.b.push(g | 5); let at = self.b.len(); self.b.extend([0; 4]); self.fix.push((at, at + 4 + imm.is_some() as usize, k)); }
         }
         if let Some(i) = imm { self.b.push(i); }
+    }
+    fn begin(&mut self) {}
+    fn load(&mut self, y: u8, m: Rm) { self.v(LOAD, y, 0, m, None); }
+    fn store(&mut self, y: u8, m: Rm) { self.v(STORE, y, 0, m, None); }
+    /// `d` = a step of `a`, `m` and `c`
+    fn step(&mut self, s: Step, d: u8, a: u8, m: Rm, c: u8) {
+        match s {
+            Step::Two(o, _) => self.v(o, d, a, m, None),
+            Step::One(o) => self.v(o, d, 0, m, None),
+            Step::Round(k) => self.v((1, 3, 0x08), d, 0, m, Some(k)),
+            Step::Cmp(k) => self.v((0, 1, 0xc2), d, a, m, Some(k)),
+            Step::Shift(k, n) => self.v((1, 1, 0x72), k, d, m, Some(n)),
+            Step::Pick => self.v((1, 3, 0x4a), d, c, m, Some(a << 4)),
+        }
+    }
+    fn end(&mut self, top: usize) {
+        // add rdi, 32; dec rdx; jnz top; vzeroupper; ret
+        self.b.extend([0x48, 0x83, 0xc7, 32, 0x48, 0xff, 0xca, 0x0f, 0x85]);
+        let d = top as i32 - (self.b.len() as i32 + 4);
+        self.b.extend(d.to_le_bytes());
+        self.b.extend([0xc5, 0xf8, 0x77, 0xc3]);
+    }
+    /// The place `at` of the code gets the distance to a constant at `goal`.
+    fn join(b: &mut [u8], at: usize, end: usize, goal: usize) { let d = goal as i32 - end as i32; b[at..at + 4].copy_from_slice(&d.to_le_bytes()); }
+}
+/// x0: the registers of the shader, x1: what all lanes share, x2: how often. The steps keep the names that they have on x86-64.
+#[cfg(target_arch = "aarch64")]
+impl Asm {
+    fn i(&mut self, w: u32) { self.b.extend(w.to_le_bytes()); }
+    fn three(&mut self, op: u32, d: u8, n: u8, m: u8) { self.i(op | (m as u32) << 16 | (n as u32) << 5 | d as u32); }
+    fn begin(&mut self) {
+        // (the lower halves of v8 to v15 belong to whoever calls) stp d8, d9, [sp, #-64]!; stp d10, d11, [sp, #16]; stp d12, d13, [sp, #32]; stp d14, d15, [sp, #48]
+        for w in [0x6dbc_27e8, 0x6d01_2fea, 0x6d02_37ec, 0x6d03_3fee] { self.i(w); }
+    }
+    fn end(&mut self, top: usize) {
+        // add x0, x0, #32; subs x2, x2, #1; b.ne top
+        for w in [0x9100_8000, 0xf100_0442] { self.i(w); }
+        let d = (top as i32 - self.b.len() as i32) / 4;
+        self.i(0x5400_0001 | (d as u32 & 0x7ffff) << 5);
+        for w in [0x6d43_3fee, 0x6d42_37ec, 0x6d41_2fea, 0x6cc4_27e8, 0xd65f_03c0] { self.i(w); }
+    }
+    fn join(b: &mut [u8], at: usize, _end: usize, goal: usize) {
+        let w = u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) | ((goal - at) as u32 / 4 & 0x7ffff) << 5;
+        b[at..at + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    /// One register, or two (all lanes of a constant or a shared value are the same, so one is enough to read them)
+    fn to(&mut self, op: u32, y: u8, m: Rm, two: bool) {
+        match m {
+            Rm::M(base, d) => {
+                let base = if base == RDI { 0 } else { 1 };
+                // add x9, base, #(d >> 12), lsl 12
+                let (base, d) = if (d as u32 >> 4) + 1 < 4096 { (base, d as u32) } else { self.i(0x9140_0009 | (d as u32 >> 12) << 10 | base << 5); (9, d as u32 & 4095) };
+                for k in 0..1 + two as u32 { self.i(op | (d / 16 + k) << 10 | base << 5 | (y as u32 + k)); }
+            }
+            // ldr q, constant
+            Rm::P(k) => { let at = self.b.len(); self.i(0x9c00_0000 | y as u32); self.fix.push((at, at + 4, k)); }
+            Rm::Y(_) => unreachable!(),
+        }
+    }
+    fn alike(m: Rm) -> bool { matches!(m, Rm::P(_) | Rm::M(RSI, _)) }
+    fn load(&mut self, y: u8, m: Rm) { self.to(0x3dc0_0000, y * 2, m, !Self::alike(m)); if Self::alike(m) { self.mov(y * 2 + 1, y * 2); } }
+    fn store(&mut self, y: u8, m: Rm) { self.to(0x3d80_0000, y * 2, m, true); }
+    /// `d` = a step of `a`, `m` and `c`
+    fn step(&mut self, s: Step, d: u8, a: u8, m: Rm, c: u8) {
+        let two = match m { Rm::Y(y) => [2 * y, 2 * y + 1], m => { let one = Self::alike(m); self.to(0x3dc0_0000, 28, m, !one); [28, 29 - one as u8] } };
+        for k in 0..2 { self.half(s, 2 * d + k, 2 * a + k, two[k as usize], 2 * c + k); }
+    }
+    fn mov(&mut self, d: u8, n: u8) { if d != n { self.three(0x4ea0_1c00, d, n, n); } }
+    fn half(&mut self, s: Step, d: u8, a: u8, m: u8, c: u8) {
+        const T: u8 = 31;
+        const MVN: u32 = 0x6e20_5800; const BSL: u32 = 0x6e60_1c00;
+        // a comparison of the two, and what it says of them; made elsewhere if the result goes to where one of them is
+        let mut pick = |s: &mut Self, op: u32, x: u8, y: u8| { let t = if d == x || d == y { T } else { d }; s.three(op, t, x, y); s.three(BSL, t, a, m); s.mov(d, t); };
+        const FGT: u32 = 0x6ea0_e400; const FGE: u32 = 0x6e20_e400; const FEQ: u32 = 0x4e20_e400;
+        match s {
+            // min: b > a ? a : b, max: a > b ? a : b
+            Step::Two(MIN, _) => pick(self, FGT, m, a), Step::Two(MAX, _) => pick(self, FGT, a, m),
+            // to the right is to the left by less than nothing: neg; ushl or sshl
+            Step::Two((1, 2, 0x45), _) => { self.three(0x6ea0_b800, T, m, 0); self.three(0x6ea0_4400, d, a, T); }
+            Step::Two((1, 2, 0x46), _) => { self.three(0x6ea0_b800, T, m, 0); self.three(0x4ea0_4400, d, a, T); }
+            Step::Two(o, _) => self.three(match o {
+                ADD => 0x4e20_d400, SUB => 0x4ea0_d400, MUL => 0x6e20_dc00, DIV => 0x6e20_fc00, AND => 0x4e20_1c00, OR => 0x4ea0_1c00, XOR => 0x6e20_1c00,
+                PADD => 0x4ea0_8400, PSUB => 0x6ea0_8400, PMUL => 0x4ea0_9c00, PGT => 0x4ea0_3400, PEQ => 0x6ea0_8c00,
+                (1, 2, 0x39) => 0x4ea0_6c00, (1, 2, 0x3d) => 0x4ea0_6400, (1, 2, 0x3b) => 0x6ea0_6c00, (1, 2, 0x3f) => 0x6ea0_6400, (1, 2, 0x47) => 0x6ea0_4400,
+                _ => unreachable!(),
+            }, d, a, m),
+            Step::One((0, 1, 0x28)) => self.mov(d, m),
+            // trn2 and trn1 with itself
+            Step::One(ODD) => self.three(0x4e80_6800, d, m, m), Step::One(EVEN) => self.three(0x4e80_2800, d, m, m),
+            // (to an integer: towards zero)
+            Step::One(o) => self.three(match o { SQRT => 0x6ea1_f800, TOINT => 0x4ea1_b800, TOFLOAT => 0x4e21_d800, PABS => 0x4ea0_b800, _ => unreachable!() }, d, m, 0),
+            Step::Round(k) => self.three([0x4e21_8800, 0x4e21_9800, 0x4ea1_8800, 0x4ea1_9800][k as usize & 3], d, m, 0),
+            Step::Cmp(k) => match k {
+                LT => self.three(FGT, d, m, a), LE => self.three(FGE, d, m, a), GT => self.three(FGT, d, a, m), GE => self.three(FGE, d, a, m), EQ => self.three(FEQ, d, a, m),
+                NE => { self.three(FEQ, d, a, m); self.three(MVN, d, d, 0); }
+                // (only asked of one number)
+                UNORD => { debug_assert!(a == m); self.three(FEQ, d, a, a); self.three(MVN, d, d, 0); }
+                _ => unreachable!(),
+            },
+            // shl, ushr, sshr
+            Step::Shift(k, n) => { let n = n as u32; self.three(match k { 6 => 0x4f00_5400 | (32 + n) << 16, 2 => 0x6f00_0400 | (64 - n) << 16, _ => 0x4f00_0400 | (64 - n) << 16 }, d, m, 0); }
+            // the mask is `a`: bsl if it may be written over, or bit, bif
+            Step::Pick => if d == a { self.three(BSL, d, m, c); } else if d == c { self.three(0x6ea0_1c00, d, m, a); } else if d == m { self.three(0x6ee0_1c00, d, c, a); } else { self.mov(d, a); self.three(BSL, d, m, c); },
+        }
     }
 }
 const LOAD: (u8, u8, u8) = (0, 1, 0x10);
@@ -194,26 +311,26 @@ impl Make {
     // ---- registers of the processor ----
     fn addr(&self, h: Home) -> Rm { match h { Home::Reg(r) => Rm::M(RDI, r as i32 * STRIDE as i32 * 32), Home::Shared(k) => Rm::M(RSI, k as i32 * 32), Home::Pool(k) => Rm::P(k), Home::None => unreachable!() } }
     /// A register that may be written; what it held goes to its home if somebody still wants it.
-    fn room(&mut self, who: &mut [u32; 16], keep: u16) -> u8 {
-        if let Some(y) = (0..16).find(|y| who[*y] == NONE && keep >> y & 1 == 0) { return y as u8; }
+    fn room(&mut self, who: &mut Who, keep: u32) -> u8 {
+        if let Some(y) = (0..HOLD.0).find(|y| who[*y] == NONE && keep >> y & 1 == 0) { return y as u8; }
         let far = |v: &Val| v.uses.get(v.next).copied().unwrap_or(u32::MAX);
-        let y = (0..16).filter(|y| keep >> y & 1 == 0).max_by_key(|y| { let v = &self.vals[who[*y] as usize]; (far(v), !v.dirty) }).unwrap();
+        let y = (0..HOLD.0).filter(|y| keep >> y & 1 == 0).max_by_key(|y| { let v = &self.vals[who[*y] as usize]; (far(v), !v.dirty) }).unwrap();
         let v = who[y] as usize;
         if self.vals[v].dirty && (self.vals[v].next < self.vals[v].uses.len() || self.vals[v].out) {
             if self.vals[v].home == Home::None { let k = self.spare.iter().position(|f| *f).unwrap_or_else(|| { self.spare.push(true); self.spare.len() - 1 }); self.spare[k] = false; self.vals[v].home = Home::Reg((self.regs.len() + k) as u16); }
-            let m = self.addr(self.vals[v].home); self.a.v(STORE, y as u8, 0, m, None);
+            let m = self.addr(self.vals[v].home); self.a.store(y as u8, m);
         }
         self.vals[v].dirty = false;
         self.vals[v].y = 0xff;
         who[y] = NONE;
         y as u8
     }
-    fn load(&mut self, who: &mut [u32; 16], v: u32, keep: &mut u16) -> u8 {
+    fn load(&mut self, who: &mut Who, v: u32, keep: &mut u32) -> u8 {
         let y = self.vals[v as usize].y;
         if y != 0xff { *keep |= 1 << y; return y; }
         let y = self.room(who, *keep);
         let m = self.addr(self.vals[v as usize].home);
-        self.a.v(LOAD, y, 0, m, None);
+        self.a.load(y, m);
         self.vals[v as usize].y = y;
         who[y as usize] = v;
         *keep |= 1 << y;
@@ -221,12 +338,13 @@ impl Make {
     }
     fn finish(mut self, live: &dyn Fn(u16) -> bool) -> (Asm, usize) {
         for r in 0..self.regs.len() { let v = self.regs[r]; if v != NONE { self.vals[v as usize].out = live(r as u16); } }
-        let mut who = [NONE; 16];
+        let mut who: Who = [NONE; HOLD.0];
+        self.a.begin();
         let top = self.a.b.len();
         let code = std::mem::take(&mut self.code);
         for (at, i) in code.iter().enumerate() {
             let at = at as u32;
-            let mut keep = 0u16;
+            let mut keep = 0u32;
             let (mut p, mut q) = (i.a, i.b);
             if let Step::Two(_, true) = i.s { if self.vals[p as usize].y == 0xff && self.vals[q as usize].y != 0xff { std::mem::swap(&mut p, &mut q); } }
             // keep what is in registers already before others come in
@@ -245,30 +363,19 @@ impl Make {
             }
             for x in [i.a, i.b, i.c] { if x != NONE { let v = &mut self.vals[x as usize]; while v.next < v.uses.len() && v.uses[v.next] <= at { v.next += 1; } } }
             // whose last use this was makes room for the result
-            let mut free = 0u16;
+            let mut free = 0u32;
             for x in [i.a, i.b, i.c] { if x != NONE { let v = &self.vals[x as usize]; if let (Home::Reg(r), true) = (v.home, v.next == v.uses.len()) { if r as usize >= self.regs.len() { self.spare[r as usize - self.regs.len()] = true; } } if v.y != 0xff && v.next == v.uses.len() && !(v.dirty && v.out) { free |= 1 << v.y; } } }
-            for y in 0..16 { if free >> y & 1 != 0 { self.vals[who[y] as usize].y = 0xff; who[y] = NONE; } }
+            for y in 0..HOLD.0 { if free >> y & 1 != 0 { self.vals[who[y] as usize].y = 0xff; who[y] = NONE; } }
             let v = &self.vals[i.d as usize];
             if v.uses.is_empty() && !v.out { continue; }
             let d = self.room(&mut who, keep & !free);
-            match i.s {
-                Step::Two(o, _) => self.a.v(o, d, a, m, None),
-                Step::One(o) => self.a.v(o, d, 0, m, None),
-                Step::Round(k) => self.a.v((1, 3, 0x08), d, 0, m, Some(k)),
-                Step::Cmp(k) => self.a.v((0, 1, 0xc2), d, a, m, Some(k)),
-                Step::Shift(k, n) => self.a.v((1, 1, 0x72), k, d, m, Some(n)),
-                Step::Pick => self.a.v((1, 3, 0x4a), d, c, m, Some(a << 4)),
-            }
+            self.a.step(i.s, d, a, m, c);
             who[d as usize] = i.d;
             let v = &mut self.vals[i.d as usize];
             (v.y, v.dirty) = (d, true);
         }
-        for y in 0..16 { if who[y] != NONE { let v = &self.vals[who[y] as usize]; if v.dirty && v.out { let m = self.addr(v.home); self.a.v(STORE, y as u8, 0, m, None); } } }
-        // add rdi, 32; dec rdx; jnz top; vzeroupper; ret
-        self.a.b.extend([0x48, 0x83, 0xc7, 32, 0x48, 0xff, 0xca, 0x0f, 0x85]);
-        let d = top as i32 - (self.a.b.len() as i32 + 4);
-        self.a.b.extend(d.to_le_bytes());
-        self.a.b.extend([0xc5, 0xf8, 0x77, 0xc3]);
+        for y in 0..HOLD.0 { if who[y] != NONE { let v = &self.vals[who[y] as usize]; if v.dirty && v.out { let m = self.addr(v.home); self.a.store(y as u8, m); } } }
+        self.a.end(top);
         (self.a, self.spare.len())
     }
 }
@@ -326,8 +433,8 @@ pub fn compile(run: &[Ins], tx: &[super::exec::TexIns], nreg: usize, out: &[u16]
         bytes.extend(&a.b);
         while bytes.len() % 32 != 0 { bytes.push(0xcc); }
         let pool = bytes.len();
-        for v in &a.pool { for _ in 0..8 { bytes.extend(v.to_le_bytes()); } }
-        for (f, end, k) in &a.fix { let d = (pool + *k as usize * 32) as i32 - (at + end) as i32; bytes[at + f..at + f + 4].copy_from_slice(&d.to_le_bytes()); }
+        for v in &a.pool { for _ in 0..if cfg!(target_arch = "aarch64") { 4 } else { 8 } { bytes.extend(v.to_le_bytes()); } }
+        for (f, end, k) in &a.fix { Asm::join(&mut bytes, at + f, at + end, pool + *k as usize * if cfg!(target_arch = "aarch64") { 16 } else { 32 }); }
         calls.push((list.len(), at));
         list.push(Ins { o: O::Native, k: 0, d: 0, a: 0, b: 0, c: 0 });
         p = e;

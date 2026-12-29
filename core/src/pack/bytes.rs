@@ -292,8 +292,11 @@ pub unsafe fn unpack(s: *const u8, o: *mut u8) { open(&READ[owns(s) as usize], s
 /// # Safety
 /// As for `unpack`
 pub unsafe fn open(t: &[u32; 256], s: *const u8, o: *mut u8) {
+    #[cfg(target_arch = "aarch64")]
+    return copies::<true>(t, s, o);
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("bmi2") && is_x86_feature_detected!("ssse3") { return quick(t, s, o); }
+    #[cfg(not(target_arch = "aarch64"))]
     copies::<false>(t, s, o)
 }
 /// For tools that look for better ones
@@ -342,9 +345,9 @@ unsafe fn copies<const FAST: bool>(t: &[u32; 256], s: *const u8, o: *mut u8) {
         let from = d.sub(r) as *const u8;
         #[cfg(test)]
         assert!(from as usize >= o as usize - if own != 0 { DICT } else { 0 }, "reads {} bytes before the page", o as usize - from as usize);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if FAST {
-            use std::arch::x86_64::*;
+            use crate::lanes::*;
             _mm_storeu_si128(d as *mut __m128i, _mm_shuffle_epi8(_mm_loadu_si128(from as *const __m128i), _mm_loadu_si128(AGAIN.0.as_ptr().add(r.min(16)) as *const __m128i)));
         }
         if !FAST { if r >= 16 { copy(from, d); } else { let mut k = 0; while k < 16 { *d.add(k) = *from.add(k); k += 1; } } }

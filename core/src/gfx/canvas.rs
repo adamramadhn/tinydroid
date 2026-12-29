@@ -412,7 +412,7 @@ impl Ren {
             }
         }
         self.settle();
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if quick::can(mode) {
             if let Some(p) = self.place(a, y, b - a) {
                 unsafe { match src { Src::Solid(c) => quick::mix(p, &[c], 0, cov, mode), Src::Row(px) => quick::mix(p, &px[off..off + n], 1, cov, mode) } }
@@ -1087,14 +1087,14 @@ pub fn done() { SPARE.with(|s| *s.borrow_mut() = vec![]); super::paint::still();
 /// `n` pixels of one colour
 #[inline]
 unsafe fn dye(p: *mut u32, n: usize, c: u32) {
-    #[cfg(target_arch = "x86_64")]
-    if n >= 16 && super::wide::have() { return super::wide::dye(p, n, c); }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if n >= 16 && super::wide::real() { return super::wide::dye(p, n, c); }
     if p as usize & 3 == 0 { std::slice::from_raw_parts_mut(p, n).fill(c) } else { for i in 0..n { p.add(i).write_unaligned(c) } }
 }
 /// One colour that lets something through, on top of `n` pixels
 unsafe fn wide(p: *mut u32, n: usize, c: u32) {
-    #[cfg(target_arch = "x86_64")]
-    if super::wide::have() && n >= 8 { let k = super::wide::veil(p, n, c); return wide_(p.add(k), n - k, c); }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if super::wide::real() && n >= 8 { let k = super::wide::veil(p, n, c); return wide_(p.add(k), n - k, c); }
     wide_(p, n, c)
 }
 unsafe fn wide_(p: *mut u32, n: usize, c: u32) {
@@ -1110,12 +1110,12 @@ unsafe fn wide_(p: *mut u32, n: usize, c: u32) {
 }
 #[inline(always)]
 unsafe fn one(p: *mut u32, s: u32, k: u32) { let s = if k == 255 { s } else { scale(s, k) }; if s >> 24 == 255 { p.write_unaligned(s) } else { p.write_unaligned(s.wrapping_add(scale(p.read_unaligned(), 255 - (s >> 24)))) } }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod quick {
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     /// `mul` for eight numbers
     #[inline(always)]
-    unsafe fn times(a: __m128i, b: __m128i) -> __m128i { let t = _mm_add_epi16(_mm_mullo_epi16(a, b), _mm_set1_epi16(128)); _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8) }
+    unsafe fn times(a: __m128i, b: __m128i) -> __m128i { let t = _mm_add_epi16(_mm_mullo_epi16(a, b), _mm_set1_epi16(128)); _mm_srli_epi16::<8>(_mm_add_epi16(t, _mm_srli_epi16::<8>(t))) }
     /// Four of a colour, each times its coverage
     #[inline(always)]
     pub unsafe fn thin(lo: __m128i, hi: __m128i, k: u32) -> (__m128i, __m128i) {
@@ -1129,7 +1129,7 @@ mod quick {
     #[inline(always)]
     pub unsafe fn over(p: *mut u32, lo: __m128i, hi: __m128i) {
         let (z, all) = (_mm_setzero_si128(), _mm_set1_epi16(255));
-        let rest = |v: __m128i| _mm_sub_epi16(all, _mm_shufflehi_epi16(_mm_shufflelo_epi16(v, 0xff), 0xff));
+        let rest = |v: __m128i| _mm_sub_epi16(all, _mm_shufflehi_epi16::<0xff>(_mm_shufflelo_epi16::<0xff>(v)));
         let d = _mm_loadu_si128(p as *const __m128i);
         let d = _mm_packus_epi16(times(_mm_unpacklo_epi8(d, z), rest(lo)), times(_mm_unpackhi_epi8(d, z), rest(hi)));
         _mm_storeu_si128(p as *mut __m128i, _mm_add_epi8(d, _mm_packus_epi16(lo, hi)));
@@ -1144,7 +1144,7 @@ mod quick {
         let n = cov.len();
         let (fs, fd) = parts(mode).unwrap_or((0, 0));
         let (z, all) = (_mm_setzero_si128(), _mm_set1_epi16(255));
-        let alpha = |v: __m128i| _mm_shufflehi_epi16(_mm_shufflelo_epi16(v, 0xff), 0xff);
+        let alpha = |v: __m128i| _mm_shufflehi_epi16::<0xff>(_mm_shufflelo_epi16::<0xff>(v));
         let part = |v: __m128i, k: u8, o: __m128i| match k { 0 => z, 1 => v, 2 => times(v, alpha(o)), _ => times(v, _mm_sub_epi16(all, alpha(o))) };
         let four = |s: __m128i, d: __m128i| -> __m128i {
             let ((sl, sh), (dl, dh)) = (split(s), split(d));
@@ -1164,13 +1164,13 @@ mod quick {
             if k != !0 {
                 // as `lerp` does it: 256 parts, and where nothing covers it stays as it was
                 let v = _mm_unpacklo_epi8(_mm_cvtsi32_si128(k as i32), z);
-                let v = _mm_add_epi16(v, _mm_srli_epi16(v, 7));
+                let v = _mm_add_epi16(v, _mm_srli_epi16::<7>(v));
                 let v = _mm_unpacklo_epi16(v, v);
                 let (fl, fh) = (_mm_unpacklo_epi32(v, v), _mm_unpackhi_epi32(v, v));
                 let ((rl, rh), (dl, dh)) = (split(r), split(d4));
                 let one = _mm_set1_epi16(256);
-                let l = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(dl, _mm_sub_epi16(one, fl)), _mm_mullo_epi16(rl, fl)), 8);
-                let h = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(dh, _mm_sub_epi16(one, fh)), _mm_mullo_epi16(rh, fh)), 8);
+                let l = _mm_srli_epi16::<8>(_mm_add_epi16(_mm_mullo_epi16(dl, _mm_sub_epi16(one, fl)), _mm_mullo_epi16(rl, fl)));
+                let h = _mm_srli_epi16::<8>(_mm_add_epi16(_mm_mullo_epi16(dh, _mm_sub_epi16(one, fh)), _mm_mullo_epi16(rh, fh)));
                 r = _mm_packus_epi16(l, h);
             }
             if m == 4 { _mm_storeu_si128(p.add(i) as *mut __m128i, r); } else { _mm_storeu_si128(b.as_mut_ptr() as *mut __m128i, r); for j in 0..m { p.add(i + j).write_unaligned(b[j]); } }
@@ -1187,10 +1187,10 @@ unsafe fn cov4(cov: &[u8], i: usize) -> u32 { (cov.as_ptr().add(i) as *const u32
 unsafe fn tint(p: *mut u32, cov: &[u8], c: u32) {
     let n = cov.len();
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
-        use std::arch::x86_64::*;
-        if super::wide::have() { i = super::wide::tint(p, cov, c); }
+        use crate::lanes::*;
+        if super::wide::real() { i = super::wide::tint(p, cov, c); }
         let v = _mm_set1_epi32(c as i32);
         let (lo, hi) = quick::split(v);
         let solid = c >> 24 == 255;
@@ -1208,9 +1208,9 @@ unsafe fn tint(p: *mut u32, cov: &[u8], c: u32) {
 unsafe fn pour(p: *mut u32, s: &[u32], cov: &[u8]) {
     let n = cov.len().min(s.len());
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
-        use std::arch::x86_64::*;
+        use crate::lanes::*;
         if super::wide::have() { i = super::wide::pour(p, s, cov); }
         while i + 4 <= n {
             let k = cov4(cov, i);
@@ -1303,7 +1303,7 @@ mod tests {
     #[test]
     fn lines_on_top() {
         on_top();
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         { super::super::wide::without(on_top); }
     }
     fn on_top() {
@@ -1325,7 +1325,7 @@ mod tests {
             // and nothing beside it
             unsafe { dye(a.as_mut_ptr().add(1), n - 1, c); }
             assert!(a[0] == b[0] && a[1..].iter().all(|v| *v == c));
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             for mode in (0..29u8).filter(|m| quick::can(*m)) { for step in [0, 1] {
                 let (mut a, mut b) = (below.clone(), below.clone());
                 unsafe { quick::mix(a.as_mut_ptr(), if step == 0 { &px[..1] } else { &px }, step, &cov, mode); }

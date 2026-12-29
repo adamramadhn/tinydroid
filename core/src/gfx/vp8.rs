@@ -110,7 +110,7 @@ fn large(b: &mut Bits, p: &[u8; 11]) -> i32 {
 #[inline(always)] fn clip(v: i32) -> u8 { v.clamp(0, 255) as u8 }
 /// The differences that these coefficients stand for, added to what is there
 fn add(d: &mut [u8], o: usize, st: usize, c: &[i16; 16], plain: bool) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if !plain { return unsafe { x86::add(&mut d[o..o + 3 * st + 4], st, c) }; }
     let _ = plain;
     let (one, two) = (|v: i32| v + (v * 20091 >> 16), |v: i32| v * 35468 >> 16);
@@ -355,7 +355,7 @@ fn way(b: &mut Bits, p: &[u8; 9]) -> u8 {
 }
 /// All edges of a macroblock: at its left and inside, then above and inside
 fn edges(pl: &mut [Plane; 3], mx: usize, my: usize, f: Force, inside: bool, simple: bool, plain: bool) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if !plain {
         let at = |p: &mut Plane| { let o = p.at(mx); assert!(o + (p.n - 1) * p.st + 16 <= p.d.len()); (unsafe { p.d.as_mut_ptr().add(o) }, p.st) };
         let [y, u, v] = pl;
@@ -390,7 +390,7 @@ impl Ink {
         let (y, u, v) = (&y[..self.w], &self.c[0][1..=self.w], &self.c[1][1..=self.w]);
         #[allow(unused_mut)]
         let mut k = 0;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if !self.plain { k = unsafe { x86::colours(y, u, v, &mut self.out) }; }
         let _ = self.plain;
         for (((o, y), u), v) in self.out[k..].iter_mut().zip(&y[k..]).zip(&u[k..]).zip(&v[k..]) {
@@ -403,10 +403,10 @@ impl Ink {
 }
 
 /// The same with sixteen at once: SSE2, which every processor of this kind has
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod x86 {
     use super::Force;
-    use std::arch::x86_64::*;
+    use crate::lanes::*;
     type W = __m128i;
     /// `d` has the four lines of the block.
     pub unsafe fn add(d: &mut [u8], st: usize, c: &[i16; 16]) {
@@ -420,7 +420,7 @@ mod x86 {
             // lines become columns
             let (p, q) = (_mm_unpacklo_epi16(_mm_add_epi16(a, d), _mm_add_epi16(b, c)), _mm_unpacklo_epi16(_mm_sub_epi16(b, c), _mm_sub_epi16(a, d)));
             let (l, h) = (_mm_unpacklo_epi32(p, q), _mm_unpackhi_epi32(p, q));
-            [l, _mm_srli_si128(l, 8), h, _mm_srli_si128(h, 8)]
+            [l, _mm_srli_si128::<8>(l), h, _mm_srli_si128::<8>(h)]
         };
         let at = |k: usize| _mm_loadl_epi64(c.as_ptr().add(k * 4) as *const _);
         let mut t = turn([at(0), at(1), at(2), at(3)]);
@@ -428,19 +428,19 @@ mod x86 {
         let z = _mm_setzero_si128();
         for (y, r) in turn(t).into_iter().enumerate() {
             let p = d.as_mut_ptr().add(y * st) as *mut i32;
-            let v = _mm_add_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(p.read_unaligned()), z), _mm_srai_epi16(r, 3));
+            let v = _mm_add_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(p.read_unaligned()), z), _mm_srai_epi16::<3>(r));
             p.write_unaligned(_mm_cvtsi128_si32(_mm_packus_epi16(v, v)));
         }
     }
     #[inline(always)] unsafe fn far(a: W, b: W) -> W { _mm_or_si128(_mm_subs_epu8(a, b), _mm_subs_epu8(b, a)) }
     #[inline(always)] unsafe fn most(a: W, m: u8) -> W { _mm_cmpeq_epi8(_mm_subs_epu8(a, _mm_set1_epi8(m as i8)), _mm_setzero_si128()) }
     /// Bytes with a sign, an eighth of them
-    #[inline(always)] unsafe fn eighth(v: W) -> W { let s = _mm_set1_epi8(16); _mm_sub_epi8(_mm_xor_si128(_mm_and_si128(_mm_srli_epi16(v, 3), _mm_set1_epi8(31)), s), s) }
+    #[inline(always)] unsafe fn eighth(v: W) -> W { let s = _mm_set1_epi8(16); _mm_sub_epi8(_mm_xor_si128(_mm_and_si128(_mm_srli_epi16::<3>(v), _mm_set1_epi8(31)), s), s) }
     /// Sixteen places of `meet`. False: nothing has changed
     #[inline(always)]
     unsafe fn meet(v: &mut [W; 8], e: u8, f: Force, whole: bool, simple: bool) -> bool {
         let close = far(v[3], v[4]);
-        let mut m = most(_mm_adds_epu8(_mm_adds_epu8(close, close), _mm_and_si128(_mm_srli_epi16(far(v[2], v[5]), 1), _mm_set1_epi8(127))), e);
+        let mut m = most(_mm_adds_epu8(_mm_adds_epu8(close, close), _mm_and_si128(_mm_srli_epi16::<1>(far(v[2], v[5])), _mm_set1_epi8(127))), e);
         let mut step = _mm_set1_epi8(-1);
         if !simple {
             let s = _mm_max_epu8(far(v[2], v[3]), far(v[5], v[4]));
@@ -462,9 +462,9 @@ mod x86 {
         if whole && !simple {
             let w = _mm_andnot_si128(step, w);
             let z = _mm_setzero_si128();
-            let (l, h) = (_mm_srai_epi16(_mm_unpacklo_epi8(z, w), 8), _mm_srai_epi16(_mm_unpackhi_epi8(z, w), 8));
+            let (l, h) = (_mm_srai_epi16::<8>(_mm_unpacklo_epi8(z, w)), _mm_srai_epi16::<8>(_mm_unpackhi_epi8(z, w)));
             for (k, m) in [27, 18, 9].into_iter().enumerate() {
-                let part = |v: W| _mm_srai_epi16(_mm_add_epi16(_mm_mullo_epi16(v, _mm_set1_epi16(m)), _mm_set1_epi16(63)), 7);
+                let part = |v: W| _mm_srai_epi16::<7>(_mm_add_epi16(_mm_mullo_epi16(v, _mm_set1_epi16(m)), _mm_set1_epi16(63)));
                 let a = _mm_packs_epi16(part(l), part(h));
                 v[4 + k] = _mm_subs_epi8(v[4 + k], a);
                 v[3 - k] = _mm_adds_epi8(v[3 - k], a);
@@ -494,7 +494,7 @@ mod x86 {
         let mut v = [_mm_setzero_si128(); 8];
         for (k, v) in v.iter_mut().enumerate() { *v = match b { None => _mm_loadu_si128(at(a, k) as *const _), Some(b) => _mm_unpacklo_epi64(_mm_loadl_epi64(at(a, k) as *const _), _mm_loadl_epi64(at(b, k) as *const _)) }; }
         if !meet(&mut v, e, f, whole, simple) { return; }
-        for k in 1..7 { match b { None => _mm_storeu_si128(at(a, k) as *mut _, v[k]), Some(b) => { _mm_storel_epi64(at(a, k) as *mut _, v[k]); _mm_storel_epi64(at(b, k) as *mut _, _mm_srli_si128(v[k], 8)); } } }
+        for k in 1..7 { match b { None => _mm_storeu_si128(at(a, k) as *mut _, v[k]), Some(b) => { _mm_storel_epi64(at(a, k) as *mut _, v[k]); _mm_storel_epi64(at(b, k) as *mut _, _mm_srli_si128::<8>(v[k])); } } }
     }
     /// An edge between columns
     #[inline(always)]
@@ -504,9 +504,9 @@ mod x86 {
         let (l, h) = (get(a), get(b));
         let mut v: [W; 8] = std::array::from_fn(|k| if k & 1 == 0 { _mm_unpacklo_epi64(l[k / 2], h[k / 2]) } else { _mm_unpackhi_epi64(l[k / 2], h[k / 2]) });
         if !meet(&mut v, e, f, whole, simple) { return; }
-        let put = |(p, st): At, r: [W; 4]| for (k, r) in r.into_iter().enumerate() { _mm_storel_epi64(p.add(2 * k * st).sub(4) as *mut _, r); _mm_storel_epi64(p.add((2 * k + 1) * st).sub(4) as *mut _, _mm_srli_si128(r, 8)); };
+        let put = |(p, st): At, r: [W; 4]| for (k, r) in r.into_iter().enumerate() { _mm_storel_epi64(p.add(2 * k * st).sub(4) as *mut _, r); _mm_storel_epi64(p.add((2 * k + 1) * st).sub(4) as *mut _, _mm_srli_si128::<8>(r)); };
         put(a, turn(v));
-        put(b, turn(v.map(|v| _mm_srli_si128(v, 8))));
+        put(b, turn(v.map(|v| _mm_srli_si128::<8>(v))));
     }
     pub unsafe fn edges(y: At, u: At, v: At, left: bool, up: bool, f: Force, inside: bool, simple: bool) {
         let to = |(p, st): At, n: usize| (p.add(n), st);
@@ -525,9 +525,9 @@ mod x86 {
             // (times 256, and the upper half of the product: that is what is wanted)
             let get = |p: &[u8]| _mm_unpacklo_epi8(_mm_setzero_si128(), _mm_loadl_epi64(p.as_ptr().add(i) as *const _));
             let (y, u, v) = (_mm_mulhi_epu16(get(y), k(19077)), get(u), get(v));
-            let r = _mm_srai_epi16(_mm_sub_epi16(_mm_add_epi16(y, _mm_mulhi_epu16(v, k(26149))), k(14234)), 6);
-            let g = _mm_srai_epi16(_mm_sub_epi16(_mm_add_epi16(y, k(8708)), _mm_add_epi16(_mm_mulhi_epu16(u, k(6419)), _mm_mulhi_epu16(v, k(13320)))), 6);
-            let b = _mm_srli_epi16(_mm_subs_epu16(_mm_adds_epu16(y, _mm_mulhi_epu16(u, k(33050))), k(17685)), 6);
+            let r = _mm_srai_epi16::<6>(_mm_sub_epi16(_mm_add_epi16(y, _mm_mulhi_epu16(v, k(26149))), k(14234)));
+            let g = _mm_srai_epi16::<6>(_mm_sub_epi16(_mm_add_epi16(y, k(8708)), _mm_add_epi16(_mm_mulhi_epu16(u, k(6419)), _mm_mulhi_epu16(v, k(13320)))));
+            let b = _mm_srli_epi16::<6>(_mm_subs_epu16(_mm_adds_epu16(y, _mm_mulhi_epu16(u, k(33050))), k(17685)));
             let (rb, ga) = (_mm_packus_epi16(r, b), _mm_packus_epi16(g, solid));
             let (rg, ba) = (_mm_unpacklo_epi8(rb, ga), _mm_unpackhi_epi8(rb, ga));
             _mm_storeu_si128(o.as_mut_ptr().add(i) as *mut _, _mm_unpacklo_epi16(rg, ba));

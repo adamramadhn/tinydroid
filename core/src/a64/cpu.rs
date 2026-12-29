@@ -127,6 +127,8 @@ impl Cpu {
     pub fn run(&mut self, n: u32) -> (Stop, u32) {
         #[cfg(target_arch = "x86_64")]
         if super::jit::on() { return super::jit::run(self, n); }
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if n >= super::jit::FEW && super::jit::on() { return self.go(n, 3); }
         self.interpret(n)
     }
     /// The same, one by one and without translating anything
@@ -141,7 +143,7 @@ impl Cpu {
         #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
         let used = {
             #[cfg(target_arch = "aarch64")]
-            extern "C" fn steps(c: u64, n: u64) -> u64 { unsafe { &mut *(c as *mut Cpu) }.steps((n >> 2) as u32, n as u32 & 3) as u64 }
+            extern "C" fn steps(c: u64, n: u64) -> u64 { let c = unsafe { &mut *(c as *mut Cpu) }; if n & 3 == 3 { super::jit::steps(c, (n >> 2) as u32) as u64 } else { c.steps((n >> 2) as u32, n as u32 & 3) as u64 } }
             #[cfg(target_arch = "x86_64")]
             extern "sysv64" fn steps(c: u64, n: u64) -> u64 { unsafe { &mut *(c as *mut Cpu) }.steps((n >> 2) as u32, n as u32 & 3) as u64 }
             self.fetch = false;
@@ -161,6 +163,15 @@ impl Cpu {
         if pc & 3 != 0 || self.bad(pc) { self.stop = Some(Stop::Fault(pc)); self.pc = pc + 4; return false; }
         unsafe { (&mut self.fetch as *mut bool).write_volatile(true); (pc as usize as *const u32).read_volatile(); (&mut self.fetch as *mut bool).write_volatile(false); }
         true
+    }
+    /// One instruction, for code that runs by itself but for some of them (native.rs)
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    pub(super) fn one(&mut self) {
+        let pc = self.pc;
+        if !self.page(pc) { return; }
+        let i = unsafe { *(pc as usize as *const u32) };
+        self.pc = pc + 4;
+        table()[(i >> 21) as usize](self, i);
     }
     #[inline(always)]
     fn steps(&mut self, n: u32, how: u32) -> u32 {

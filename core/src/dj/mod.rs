@@ -17,7 +17,13 @@ pub mod gen;
 pub mod kept;
 mod warm;
 pub use warm::ahead;
-use crate::a64::jit::x86::*;
+#[cfg(target_arch = "aarch64")]
+mod arm;
+#[cfg(target_arch = "aarch64")]
+use arm as asm;
+#[cfg(not(target_arch = "aarch64"))]
+use crate::a64::jit::x86 as asm;
+use asm::*;
 use crate::answers::{FIELD, METHOD, STATIC, TYPE};
 use crate::class::*;
 use crate::heap::*;
@@ -28,7 +34,7 @@ use std::mem::offset_of;
 /// Memory for code: `rw` and `rx` show the same bytes. `drop` takes pages in a range of `rw` out of our memory, or, if `all`, their contents too.
 /// Behind `rx` and its `len` there are `more` bytes that nobody uses: files with code come there (kept.rs).
 #[derive(Clone, Copy)]
-pub struct Space { pub rw: usize, pub rx: usize, pub len: usize, pub more: usize, pub drop: fn(usize, usize, bool) }
+pub struct Space { pub rw: usize, pub rx: usize, pub len: usize, pub more: usize, pub drop: fn(usize, usize, bool), /* new code lies at this place in `rx` */ #[cfg(target_arch = "aarch64")] pub fresh: fn(usize, usize) }
 /// One for each method that translated code calls or that is translated
 #[repr(C)]
 pub struct Rec {
@@ -334,7 +340,10 @@ fn first(vm: &mut Vm) -> bool {
 impl State {
     /// The first record of all is for calls from files of what is not known yet: the interpreter makes them.
     fn lazy(&mut self) { let k = self.recs.push(Rec { code: self.st.redo, off: 12, m: NONE, x: 0, unit: NONE }); assert!(k == kept::LAZY); }
-    fn put(&mut self, at: usize, b: &[u8]) { assert!(at + b.len() <= self.s.len); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (self.s.rw + at) as *mut u8, b.len()); } }
+    fn put(&mut self, at: usize, b: &[u8]) { assert!(at + b.len() <= self.s.len); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (self.s.rw + at) as *mut u8, b.len()); }
+        #[cfg(target_arch = "aarch64")]
+        (self.s.fresh)(self.s.rx + at, b.len());
+    }
     /// How often is often enough by now?
     fn enough(&self) -> u32 { ((self.often as u64) << (self.used / self.step).min(12)).min(60_000) as u32 }
     /// Which unit is the last one that begins at this place or before it?
@@ -906,8 +915,13 @@ fn ways(vm: &Vm, t: &Thread, most: usize, out: &mut [std::mem::MaybeUninit<u64>]
         let Some(w) = way(vm, m, *t.w(p + F_PC) + 3) else { break };
         // it is the way behind a call if rbx is put back just before it
         let d = (fp - p) * 4;
+        #[cfg(target_arch = "aarch64")]
+        out[n].write(if arm::put_back(d) == Some(unsafe { ((w - 4) as *const u32).read() }) { w - 4 } else { break });
+        #[cfg(not(target_arch = "aarch64"))]
+        {
         let (a, b) = unsafe { (((w - 7) as *const [u8; 7]).read(), ((w - 4) as *const [u8; 4]).read()) };
         out[n].write(if a[..3] == [0x48, 0x81, 0xeb] && a[3..] == d.to_le_bytes() { w - 7 } else if d < 128 && b == [0x48, 0x83, 0xeb, d as u8] { w - 4 } else { break });
+        }
         n += 1;
         fp = p;
     }
@@ -917,7 +931,11 @@ fn ways(vm: &Vm, t: &Thread, most: usize, out: &mut [std::mem::MaybeUninit<u64>]
 
 /// Run translated code, and what it asks for, until the thread needs something else.
 fn code(vm: &mut Vm, t: &mut Thread, mut to: u64, budget: &mut i32) -> Stop {
-    let enter: extern "sysv64" fn(*mut Vm, u64, u64, u64, *const u64, u64) -> u64 = unsafe { std::mem::transmute(vm.dj.j.as_ref().unwrap().st.enter as usize) };
+    #[cfg(target_arch = "x86_64")]
+    type Enter = extern "sysv64" fn(*mut Vm, u64, u64, u64, *const u64, u64) -> u64;
+    #[cfg(not(target_arch = "x86_64"))]
+    type Enter = extern "C" fn(*mut Vm, u64, u64, u64, *const u64, u64) -> u64;
+    let enter: Enter = unsafe { std::mem::transmute(vm.dj.j.as_ref().unwrap().st.enter as usize) };
     // (not cleared: `ways` says how many of them it has written)
     let (mut below, mut deep) = (std::mem::MaybeUninit::<[u64; 32]>::uninit(), 0);
     loop {
@@ -1074,10 +1092,20 @@ fn again(vm: &mut Vm, m: MethodId) {
 }
 
 // ---- functions that code calls ----
+/// They are called in the same way wherever this runs.
+macro_rules! called { ($(#[$d:meta])* fn $n:ident($($p:tt)*) $(-> $r:ty)? $b:block) => {
+    $(#[$d])*
+    #[cfg(target_arch = "x86_64")]
+    extern "sysv64" fn $n($($p)*) $(-> $r)? $b
+    $(#[$d])*
+    #[cfg(not(target_arch = "x86_64"))]
+    extern "C" fn $n($($p)*) $(-> $r)? $b
+} }
 #[repr(C)]
 struct Pair(u64, u64);
+called! {
 /// Room for the frames of a method and of those that it calls: more of it. Where its registers are now; 0: there is no more
-extern "sysv64" fn grow(vm: *mut Vm, regs: u64, rec: *const Rec) -> u64 {
+fn grow(vm: *mut Vm, regs: u64, rec: *const Rec) -> u64 {
     unsafe {
         let vm = &mut *vm;
         let t = &mut *(vm.dj.t as *mut Thread);
@@ -1088,7 +1116,7 @@ extern "sysv64" fn grow(vm: *mut Vm, regs: u64, rec: *const Rec) -> u64 {
         vm.dj.lim = lim(t);
         regs - old + t.stack as u64
     }
-}
+} }
 /// The thread, as others want to see it while a function does what a call wants: the caller is on top.
 unsafe fn caller(vm: &mut Vm, regs: u64) -> &'static mut Thread {
     let t = &mut *(vm.dj.t as *mut Thread);
@@ -1096,8 +1124,9 @@ unsafe fn caller(vm: &mut Vm, regs: u64) -> &'static mut Thread {
     t.fp = t.sp - *t.w(t.sp + F_PREV);
     t
 }
+called! {
 /// A native method; its arguments are 12 bytes behind `regs`. The second result is 0, or why code has to be left.
-extern "sysv64" fn native(vm: *mut Vm, rec: *const Rec, regs: u64) -> Pair {
+fn native(vm: *mut Vm, rec: *const Rec, regs: u64) -> Pair {
     unsafe {
         let vm = &mut *vm;
         let t = caller(vm, regs);
@@ -1135,9 +1164,10 @@ extern "sysv64" fn native(vm: *mut Vm, rec: *const Rec, regs: u64) -> Pair {
             }
         }
     }
-}
+} }
+called! {
 /// The same for a call that did not know that it leads to a native method: the arguments are in registers.
-extern "sysv64" fn nativev(vm: *mut Vm, rec: *const Rec, regs: u64) -> Pair {
+fn nativev(vm: *mut Vm, rec: *const Rec, regs: u64) -> Pair {
     unsafe {
         let v = &mut *vm;
         let mut w = Words::uninit();
@@ -1145,23 +1175,29 @@ extern "sysv64" fn nativev(vm: *mut Vm, rec: *const Rec, regs: u64) -> Pair {
         std::ptr::copy_nonoverlapping(w.as_ptr(), (regs + 12) as *mut u32, w.len());
         native(vm, rec, regs)
     }
-}
+} }
+called! {
 /// A native method that is a leaf, or nearly: nobody else can look meanwhile. The second result: it fails, or wants something, and has to be called again as others are.
-extern "sysv64" fn leaf(vm: *mut Vm, f: NativeFn, args: *const u32) -> Pair { match f(unsafe { &mut *vm }, crate::vm::A(args)) { Ok(v) => Pair(v, 0), Err(_) => Pair(0, 1) } }
-extern "sysv64" fn leafq(vm: *mut Vm, f: NativeFn, args: *const u32) -> Pair { let vm = unsafe { &mut *vm }; match f(vm, crate::vm::A(args)) { Ok(v) => Pair(v, (vm.late() as u64) << 32), Err(_) => Pair(0, 1) } }
-extern "sysv64" fn hash(vm: *mut Vm, s: u32) -> u32 { let vm = unsafe { &mut *vm }; let h = vm.str_hash(s); vm.heap.w32(s, vm.heap.str_count_off + 4, h); h }
+fn leaf(vm: *mut Vm, f: NativeFn, args: *const u32) -> Pair { match f(unsafe { &mut *vm }, crate::vm::A(args)) { Ok(v) => Pair(v, 0), Err(_) => Pair(0, 1) } } }
+called! { fn leafq(vm: *mut Vm, f: NativeFn, args: *const u32) -> Pair { let vm = unsafe { &mut *vm }; match f(vm, crate::vm::A(args)) { Ok(v) => Pair(v, (vm.late() as u64) << 32), Err(_) => Pair(0, 1) } } }
+called! { fn hash(vm: *mut Vm, s: u32) -> u32 { let vm = unsafe { &mut *vm }; let h = vm.str_hash(s); vm.heap.w32(s, vm.heap.str_count_off + 4, h); h } }
+called! {
 /// 0: somebody else has it
-extern "sysv64" fn lock(vm: *mut Vm, o: u32) -> u32 { let vm = unsafe { &mut *vm }; let id = unsafe { (*(vm.dj.t as *const Thread)).id }; vm.lock(id, o) as u32 }
+fn lock(vm: *mut Vm, o: u32) -> u32 { let vm = unsafe { &mut *vm }; let id = unsafe { (*(vm.dj.t as *const Thread)).id }; vm.lock(id, o) as u32 } }
+called! {
 /// 0: it was not ours
-extern "sysv64" fn unlock(vm: *mut Vm, o: u32) -> u32 { let vm = unsafe { &mut *vm }; let id = unsafe { (*(vm.dj.t as *const Thread)).id }; vm.unlock(id, o) as u32 }
-extern "sysv64" fn isa(vm: *mut Vm, c: u32, t: u32) -> u32 { if t == NONE { return 0; } unsafe { &mut *vm }.instance_of(c, t) as u32 }
+fn unlock(vm: *mut Vm, o: u32) -> u32 { let vm = unsafe { &mut *vm }; let id = unsafe { (*(vm.dj.t as *const Thread)).id }; vm.unlock(id, o) as u32 } }
+called! { fn isa(vm: *mut Vm, c: u32, t: u32) -> u32 { if t == NONE { return 0; } unsafe { &mut *vm }.instance_of(c, t) as u32 } }
+called! {
 /// A static field at this place has got a reference.
-extern "sysv64" fn dirty(vm: *mut Vm, at: u32) { unsafe { &mut *vm }.slots.wrote(at) }
-extern "sysv64" fn obj(vm: *mut Vm, c: u32) -> u32 { unsafe { &mut *vm }.heap.new_obj(c) }
+fn dirty(vm: *mut Vm, at: u32) { unsafe { &mut *vm }.slots.wrote(at) } }
+called! { fn obj(vm: *mut Vm, c: u32) -> u32 { unsafe { &mut *vm }.heap.new_obj(c) } }
+called! {
 /// An array. 0: the interpreter has to say what is wrong.
-extern "sysv64" fn arr(vm: *mut Vm, c: u32, n: u32) -> u32 { let h = unsafe { &mut (*vm).heap }; if n as i32 >= 0 && h.fits(c, n) { h.new_arr(c, n) } else { 0 } }
+fn arr(vm: *mut Vm, c: u32, n: u32) -> u32 { let h = unsafe { &mut (*vm).heap }; if n as i32 >= 0 && h.fits(c, n) { h.new_arr(c, n) } else { 0 } } }
+called! {
 /// May v be an element of a? 0: no. This place in the code knows both classes from now on.
-extern "sysv64" fn fits(vm: *mut Vm, a: u32, v: u32, site: u32) -> u32 {
+fn fits(vm: *mut Vm, a: u32, v: u32, site: u32) -> u32 {
     let vm = unsafe { &mut *vm };
     let (ac, vc) = (vm.heap.class_of(a), vm.heap.class_of(v));
     let e = vm.cls(ac).elem();
@@ -1171,12 +1207,13 @@ extern "sysv64" fn fits(vm: *mut Vm, a: u32, v: u32, site: u32) -> u32 {
     // where elements of many classes come, all of them are found in the table for sites that see several: no class has such a number
     j.many[(ac.wrapping_mul(K1) ^ vc.wrapping_mul(K2)) as usize >> 22] = [ac | OF_ARRAY, vc, 0, 0];
     1
-}
+} }
 const OF_ARRAY: u32 = 1 << 31;
 const K1: u32 = 0x9e37_79b1;
 const K2: u32 = 0x85eb_ca6b;
+called! {
 /// Another class than the first one at a call: which method does it have?
-extern "sysv64" fn miss(vm: *mut Vm, class: u32, m: u32, site: u32) -> u64 {
+fn miss(vm: *mut Vm, class: u32, m: u32, site: u32) -> u64 {
     let vm = unsafe { &mut *vm };
     // code from a file does not know the method yet: the interpreter makes this call
     if m == NONE { return vm.dj.recs + (kept::LAZY * REC) as u64; }
@@ -1195,9 +1232,10 @@ extern "sysv64" fn miss(vm: *mut Vm, class: u32, m: u32, site: u32) -> u64 {
     if j.cells[site as usize].class == NONE { j.cells[site as usize].rec = r * REC; j.cells[site as usize].class = class; } else { j.poly[site as usize] = 1; }
     j.many[(class.wrapping_mul(K1) ^ m.wrapping_mul(K2)) as usize >> 22] = [class, m, r * REC, 0];
     vm.dj.recs + (r * REC) as u64
-}
+} }
+called! {
 /// One instruction that has no translation or was not resolved. 0: done; otherwise why code has to be left, and `land` will find that, too.
-extern "sysv64" fn one(vm: *mut Vm, r: *mut u32, pc: u32) -> u64 {
+fn one(vm: *mut Vm, r: *mut u32, pc: u32) -> u64 {
     unsafe {
         let vm = &mut *vm;
         let (sp, t) = (vm.dj.sp, vm.dj.t);
@@ -1206,7 +1244,7 @@ extern "sysv64" fn one(vm: *mut Vm, r: *mut u32, pc: u32) -> u64 {
         vm.dj.why = w as u32;
         w
     }
-}
+} }
 unsafe fn instruction(vm: &mut Vm, r: *mut u32, pc: u32) -> u64 {
     {
         let m = *r.sub((HDR - F_METHOD) as usize);
@@ -1323,14 +1361,22 @@ unsafe fn instruction(vm: &mut Vm, r: *mut u32, pc: u32) -> u64 {
 /// Registers: rbx the registers of the method, r13 the Java heap, r14 what is left of the slice, r15 the `Vm`. rax, rcx, rdx, xmm0 and xmm1 are for a
 /// moment, all others hold values.
 fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
+    // (ARM64 has always had these)
+    #[cfg(target_arch = "aarch64")]
+    macro_rules! has { ($f:tt) => { true } }
+    #[cfg(not(target_arch = "aarch64"))]
+    macro_rules! has { ($f:tt) => { is_x86_feature_detected!($f) } }
     let mut a = Asm::new(rx, false, false);
-    let mut s = Stubs { bmi: is_x86_feature_detected!("bmi2"), sse4: is_x86_feature_detected!("sse4.1"), signs: [rx, rx + 16], ..Default::default() };
+    let mut s = Stubs { bmi: has!("bmi2"), sse4: has!("sse4.1"), signs: [rx, rx + 16], ..Default::default() };
     for _ in 0..4 { a.u32(1 << 31); }
     for _ in 0..2 { a.u64(1 << 63); }
     let save = |k: u8| field(offset_of!(Dj, save) + k as usize * 8);
     let keep = |a: &mut Asm| { for k in 0..8 { a.store(true, save(k), gen::GP[k as usize]); } for k in 8..22 { a.sse(PF2, 1, 0x11, false, k - 6, save(k), 0); } };
     let load = |a: &mut Asm| { for k in 0..8 { a.mov(true, gen::GP[k as usize], save(k)); } for k in 8..22 { a.sse(PF2, 1, 0x10, false, k - 6, save(k), 0); } };
+    #[cfg(target_arch = "aarch64")]
+    let call = |a: &mut Asm, f: usize| a.call_f(f as u64);
     // functions want rsp to be a multiple of 16, and nobody knows what it is here
+    #[cfg(not(target_arch = "aarch64"))]
     let call = |a: &mut Asm, f: usize| {
         a.push(RSP);
         a.push_m(at(RSP, 0));
@@ -1344,6 +1390,37 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     };
     // enter(vm, code, registers, result of a call, ways back into the frames below, how many)
     s.enter = a.here();
+    #[cfg(target_arch = "aarch64")]
+    let leave = {
+        a.enter(field(offset_of!(Dj, sp)), 15);
+        a.mov(true, RBX, RDX);
+        a.mov(true, RAX, RCX);
+        a.mov(true, 13, heapf(offset_of!(Heap, base)));
+        a.mov(false, 14, field(offset_of!(Dj, left)));
+        let home = a.lea_(RDX);
+        a.push(RDX);
+        a.test(true, 9, 9);
+        let none = a.jcc8(E);
+        let next = a.here();
+        a.mov(true, RDX, at(8, 0));
+        a.push(RDX);
+        a.alu_i(ADD, true, 8, 8);
+        a.alu_i(SUB, true, 9, 1);
+        a.jcc(NE, next);
+        a.to8(none);
+        a.jmp_r(RSI);
+        a.to(home);
+        a.movi(RCX, RET);
+        // why is in ecx
+        let leave = a.here();
+        a.store(true, field(offset_of!(Dj, val)), RAX);
+        a.store(true, field(offset_of!(Dj, regs)), RBX);
+        a.store(false, field(offset_of!(Dj, left)), 14);
+        a.leave(field(offset_of!(Dj, sp)));
+        leave
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let leave = {
     for r in [RBP, RBX, 12, 13, 14, 15] { a.push(r); }
     a.mov(true, 15, RDI);
     a.store(true, field(offset_of!(Dj, sp)), RSP);
@@ -1374,9 +1451,14 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     a.alu_i(SUB, true, 9, 1);
     a.jcc(NE, next);
     a.jmp_r(RSI);
+    leave
+    };
     // a way out: what it means lies behind the call
     s.out = a.here();
     keep(&mut a);
+    #[cfg(target_arch = "aarch64")]
+    a.whence(RAX);
+    #[cfg(not(target_arch = "aarch64"))]
     a.pop(RAX);
     a.movi(RCX, OUT);
     a.jmp(leave);
@@ -1386,35 +1468,40 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
         keep(&mut a);
         a.store(true, field(offset_of!(Dj, rec)), RCX);
         // where the call is
+        #[cfg(target_arch = "aarch64")]
+        if why == REDO { a.whence(RAX); }
+        #[cfg(not(target_arch = "aarch64"))]
         if why == REDO { a.mov(true, RAX, at(RSP, 0)); }
         a.movi(RCX, why);
         a.jmp(leave);
     }
     s.grow = a.here();
+    a.lr();
     keep(&mut a);
     a.store(true, field(offset_of!(Dj, rec)), RCX);
     a.mov(true, RDI, 15);
     a.mov(true, RSI, RBX);
     a.mov(true, RDX, RCX);
-    call(&mut a, grow as extern "sysv64" fn(*mut Vm, u64, *const Rec) -> u64 as usize);
+    call(&mut a, grow as *const () as usize);
     a.test(true, RAX, RAX);
     let over = a.jcc_(E);
     a.mov(true, RBX, RAX);
     load(&mut a);
     a.mov(true, RCX, field(offset_of!(Dj, rec)));
+    a.unlr();
     a.jmp_r(at(RCX, 0));
     a.to(over);
     a.movi(RCX, OVER);
     a.jmp(leave);
     let words = |a: &mut Asm| for k in 0..4 { a.store(false, at(RBX, 12 + k * 4), gen::GP[k as usize]); };
-    type F = extern "sysv64" fn(*mut Vm, *const Rec, u64) -> Pair;
-    for (k, f) in [native as F, nativev as F].into_iter().enumerate() {
+    for (k, f) in [native as *const () as usize, nativev as *const () as usize].into_iter().enumerate() {
         if k == 0 { s.native4 = a.here(); words(&mut a); s.native = a.here(); } else { s.nativev = a.here(); keep(&mut a); }
+        a.lr();
         a.alu_i(SUB, false, 14, 2);
         a.mov(true, RDI, 15);
         a.mov(true, RSI, RCX);
         a.mov(true, RDX, RBX);
-        call(&mut a, f as usize);
+        call(&mut a, f);
         a.test(true, RDX, RDX);
         let bad = a.jcc8(NE);
         a.ret();
@@ -1424,14 +1511,16 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     }
     // the function in rsi, where its arguments are in rdx. Not equal: it has to be called again in another way
     s.leaf = a.here();
+    a.lr();
     a.mov(true, RDI, 15);
-    call(&mut a, leaf as extern "sysv64" fn(*mut Vm, NativeFn, *const u32) -> Pair as usize);
+    call(&mut a, leaf as *const () as usize);
     a.test(false, RDX, RDX);
     a.ret();
     // for those that may take long: if the turn is over by the clock, the next jump back or call finds that nothing is left of it
     s.leafq = a.here();
+    a.lr();
     a.mov(true, RDI, 15);
-    call(&mut a, leafq as extern "sysv64" fn(*mut Vm, NativeFn, *const u32) -> Pair as usize);
+    call(&mut a, leafq as *const () as usize);
     a.mov(true, RCX, RDX);
     a.shift_i(SHR, true, RCX, 32);
     let on = a.jcc8(E);
@@ -1450,23 +1539,24 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
         s.gets[k] = a.here();
         let m = place(&mut a);
         match k { 0 => a.movzx(0, RAX, m), 1 => a.movsx(0, false, RAX, m), 2 => a.movsx(1, false, RAX, m), 3 => a.movzx(1, RAX, m), 4 => a.mov(false, RAX, m), _ => a.mov(true, RAX, m) }
-        a.ret();
+        a.ret_();
     }
     for k in 0..7 {
         s.sets[k] = a.here();
         let m = place(&mut a);
         match k { 0 => a.store8(m, RDI), 1 => a.store16(m, RDI), 2 | 4 => a.store(false, m, RDI), 3 => a.store(true, m, RDI), 5 => a.sse(PF3, 1, 0x11, false, 3, m, 0), _ => a.sse(PF2, 1, 0x11, false, 3, m, 0) }
         if k == 4 { a.mov(false, RCX, RSI); a.shift_i(SHR, false, RCX, CARD_SHIFT as u8); a.alu(ADD, true, RCX, heapf(offset_of!(Heap, cards))); a.store8_i(at(RCX, 0), 1); }
-        a.ret();
+        a.ret_();
     }
     s.nop = a.here();
-    a.ret();
+    a.ret_();
     // the number of the instruction in edx
     s.one = a.here();
+    a.lr();
     a.store(false, at(RBX, (F_PC as i32 - HDR as i32) * 4), RDX);
     a.mov(true, RDI, 15);
     a.mov(true, RSI, RBX);
-    call(&mut a, one as extern "sysv64" fn(*mut Vm, *mut u32, u32) -> u64 as usize);
+    call(&mut a, one as *const () as usize);
     a.ret();
     // what is too big for a whole number becomes the biggest or the smallest one, and what is no number 0
     for k in 0..4 {
@@ -1475,19 +1565,20 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
         a.sse(N, 1, 0x57, false, 1, 1u8, 0);
         a.sse(if k > 1 { P66 } else { N }, 1, 0x2e, false, 0, 1u8, 0);
         let nan = a.jcc8(P_);
-        let up = a.jcc8(crate::a64::jit::x86::A);
+        let up = a.jcc8(asm::A);
         a.movi(RAX, top);
-        a.ret();
+        a.ret_();
         a.to8(up);
         a.movi(RAX, top - 1);
-        a.ret();
+        a.ret_();
         a.to8(nan);
         a.alu(XOR, false, RAX, RAX);
-        a.ret();
+        a.ret_();
     }
     // these leave the registers alone that hold values
     let quiet = |a: &mut Asm, f: usize, args: &[(u8, u8)]| {
         let p = a.here();
+        a.lr();
         keep(a);
         for (d, s) in args { a.mov(true, *d, *s); }
         a.mov(true, RDI, 15);
@@ -1496,7 +1587,7 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
         p
     };
     // eax: a class, ecx: is it one of those? Not equal: yes
-    let slow = quiet(&mut a, isa as extern "sysv64" fn(*mut Vm, u32, u32) -> u32 as usize, &[(RSI, RAX), (RDX, RCX)]);
+    let slow = quiet(&mut a, isa as *const () as usize, &[(RSI, RAX), (RDX, RCX)]);
     a.test(false, RAX, RAX);
     a.ret();
     // as `instance_of` begins
@@ -1512,9 +1603,9 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     a.jcc(NE, slow);
     a.movzx(0, RAX, at(RDX, offset_of!((ClassId, ClassId, bool), 2) as i32));
     a.test(false, RAX, RAX);
-    a.ret();
+    a.ret_();
     // array eax, value ecx, site edx
-    let slow = quiet(&mut a, fits as extern "sysv64" fn(*mut Vm, u32, u32, u32) -> u32 as usize, &[(RSI, RAX), (8, RDX), (RDX, RCX), (RCX, 8)]);
+    let slow = quiet(&mut a, fits as *const () as usize, &[(RSI, RAX), (8, RDX), (RDX, RCX), (RCX, 8)]);
     a.test(false, RAX, RAX);
     a.ret();
     s.fits = a.here();
@@ -1542,7 +1633,7 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     a.pop(RDI);
     a.pop(RSI);
     a.test(false, RAX, RAX);
-    a.ret();
+    a.ret_();
     a.to8(x);
     a.to8(y);
     a.pop(RAX);
@@ -1550,17 +1641,17 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     a.pop(RSI);
     a.jmp(slow);
     // class ecx, how many eax
-    s.arr = quiet(&mut a, arr as extern "sysv64" fn(*mut Vm, u32, u32) -> u32 as usize, &[(RSI, RCX), (RDX, RAX)]);
+    s.arr = quiet(&mut a, arr as *const () as usize, &[(RSI, RCX), (RDX, RAX)]);
     a.test(false, RAX, RAX);
     a.ret();
     // a string in eax
-    s.hash = quiet(&mut a, hash as extern "sysv64" fn(*mut Vm, u32) -> u32 as usize, &[(RSI, RAX)]);
+    s.hash = quiet(&mut a, hash as *const () as usize, &[(RSI, RAX)]);
     a.ret();
     // an object in eax. Equal: no
-    s.lock = quiet(&mut a, lock as extern "sysv64" fn(*mut Vm, u32) -> u32 as usize, &[(RSI, RAX)]);
+    s.lock = quiet(&mut a, lock as *const () as usize, &[(RSI, RAX)]);
     a.test(false, RAX, RAX);
     a.ret();
-    s.unlock = quiet(&mut a, unlock as extern "sysv64" fn(*mut Vm, u32) -> u32 as usize, &[(RSI, RAX)]);
+    s.unlock = quiet(&mut a, unlock as *const () as usize, &[(RSI, RAX)]);
     // somebody waited for it: it is their turn soon
     a.alu_i(CMP, false, at(15, offset_of!(Vm, next) as i32), 0);
     let j = a.jcc8(E);
@@ -1594,7 +1685,7 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     for n in [8, 4, 1] {
         let next = a.here();
         a.alu_i(SUB, false, RSI, n);
-        let j = a.jcc8(crate::a64::jit::x86::L);
+        let j = a.jcc8(asm::L);
         match n { 1 => { a.movzx(0, RDX, at(RAX, 0)); a.alu8(CMP, RDX, at(RCX, 0)); } _ => { a.mov(n == 8, RDX, at(RAX, 0)); a.alu(CMP, n == 8, RDX, at(RCX, 0)); } }
         no.push(a.jcc_(NE));
         a.alu_i(ADD, true, RAX, n);
@@ -1607,20 +1698,20 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     a.to(same);
     a.movi(RAX, 1);
     a.test(false, RAX, RAX);
-    a.ret();
+    a.ret_();
     for j in no { a.to(j); }
     a.pop(RSI);
     for j in [null, other, long] { a.to(j); }
     a.alu(XOR, false, RAX, RAX);
-    a.ret();
+    a.ret_();
     // an object of class ecx
-    s.obj = quiet(&mut a, obj as extern "sysv64" fn(*mut Vm, u32) -> u32 as usize, &[(RSI, RCX)]);
+    s.obj = quiet(&mut a, obj as *const () as usize, &[(RSI, RCX)]);
     a.ret();
     // class ecx has a new reference in its static fields
-    s.dirty = quiet(&mut a, dirty as extern "sysv64" fn(*mut Vm, u32) as usize, &[(RSI, RCX)]);
+    s.dirty = quiet(&mut a, dirty as *const () as usize, &[(RSI, RCX)]);
     a.ret();
     // class eax, method edx at site ecx: record to rcx
-    let slow = quiet(&mut a, miss as extern "sysv64" fn(*mut Vm, u32, u32, u32) -> u64 as usize, &[(RSI, RAX)]);
+    let slow = quiet(&mut a, miss as *const () as usize, &[(RSI, RAX)]);
     a.mov(true, RCX, RAX);
     a.ret();
     s.miss = a.here();
@@ -1645,7 +1736,7 @@ fn stubs(rx: u64, count: u32, data: u32) -> (Vec<u8>, Stubs) {
     a.alu(ADD, true, RCX, field(offset_of!(Dj, recs)));
     a.pop(RDI);
     a.pop(RSI);
-    a.ret();
+    a.ret_();
     a.to8(x);
     a.to8(y);
     a.pop(RDI);

@@ -2,15 +2,15 @@
 //! with vector instructions for x86-64 (`wide`) and as plain loops for all others (`plain`); a test compares them.
 use super::tables::*;
 use super::Frame;
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[path = "plain.rs"]
 mod plain;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[path = "wide.rs"]
 mod wide;
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 use plain as fast;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use wide as fast;
 pub use fast::{band, edge};
 
@@ -193,7 +193,7 @@ mod tests {
     impl Dice { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } fn below(&mut self, n: usize) -> usize { (self.next() >> 8) as usize % n } }
     /// Both ways to do the same thing have to agree on everything, the greatest numbers included.
     #[test]
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn h265_plain_and_wide() {
         let mut r = Dice(88172645463325252);
         for round in 0..3000 {

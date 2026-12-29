@@ -170,7 +170,8 @@ pub fn came(vm: &mut Vm, files: &[u32]) { come(vm, files, false); }
 pub fn alone(vm: &mut Vm) { let last = vm.dexes.len() as u32 - 1; come(vm, &[last], true); }
 pub fn whole(vm: &mut Vm) { while !vm.dj.kept.done && plan(vm) { while next(vm) {} } }
 fn come(vm: &mut Vm, files: &[u32], raw: bool) {
-    if !vm.dj.kept.name.is_empty() || !cfg!(target_endian = "little") { return; }
+    // (code of ARM64 is kept nowhere: macOS executes no pages of a file that nobody has signed)
+    if !vm.dj.kept.name.is_empty() || !cfg!(target_arch = "x86_64") { return; }
     let Some(p) = files.first().map(|d| vm.dexes[*d as usize].name.split('!').next().unwrap().to_string()) else { return };
     // what belongs to the device is small, and there first
     if !p.starts_with("/data/") && !raw || std::env::var("TINYDROID_KEPT").is_ok_and(|v| v == "0") || std::env::var("TINYDROID_DEX").is_ok_and(|v| v == "0") { return; }

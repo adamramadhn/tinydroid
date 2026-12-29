@@ -1027,8 +1027,8 @@ const FIND: u8 = 4;
 pub(crate) const AHEAD: usize = 8;
 #[inline(always)]
 pub(crate) fn fetch(_p: *const u8) {
-    #[cfg(target_arch = "x86_64")]
-    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(_p as *const i8) }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    unsafe { crate::lanes::_mm_prefetch::<{ crate::lanes::_MM_HINT_T0 }>(_p as *const i8) }
 }
 #[inline]
 fn addr_hash(r: Ref) -> u32 { ((r >> 2).wrapping_mul(0x9e37_79b1) >> 4) | 1 }

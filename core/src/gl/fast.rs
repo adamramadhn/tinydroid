@@ -3,27 +3,27 @@
 use super::math::clamp;
 use super::raster::{How, Side, Writer};
 use super::tex::*;
-use std::arch::x86_64::*;
+use crate::lanes::*;
 
 /// Can a picture be read here? Whoever makes a `Snap` asks once.
 pub fn fits(t: &Snap) -> bool {
     super::exec::avx() && !super::exec::slow() && matches!(t.dim, super::parse::Dim::D2 | super::parse::Dim::Ext) && t.n > 0 && t.yuv.is_none() && t.swz.is_none() && t.f.class() == Class::Bytes && !t.f.blocks()
         && t.smp.wrap[0] != Wrap::Mirror && t.smp.wrap[1] != Wrap::Mirror && t.lv.iter().all(|l| (l.row as i64) * (l.h as i64) < i32::MAX as i64 - 64)
 }
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn full(u: __m256, m: Wrap, size: f32) -> __m256 {
     let u = if m == Wrap::Repeat { let c = _mm256_min_ps(_mm256_max_ps(u, _mm256_set1_ps(-1e9)), _mm256_set1_ps(1e9)); _mm256_sub_ps(c, _mm256_floor_ps(c)) } else { _mm256_min_ps(_mm256_max_ps(u, _mm256_setzero_ps()), _mm256_set1_ps(1.)) };
     _mm256_mul_ps(u, _mm256_set1_ps(size))
 }
 /// The texel next to each place
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn near(u: __m256, m: Wrap, size: i32) -> __m256i {
     let i = _mm256_cvttps_epi32(_mm256_add_ps(full(u, m, size as f32), _mm256_set1_ps(TIE)));
     let last = _mm256_set1_epi32(size - 1);
     if m == Wrap::Repeat { _mm256_andnot_si256(_mm256_cmpgt_epi32(i, last), i) } else { _mm256_min_epi32(i, last) }
 }
 /// The two texels around each place, and how much of the second one
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn both(u: __m256, m: Wrap, size: i32) -> (__m256i, __m256i, __m256i) {
     let x = _mm256_sub_ps(full(u, m, size as f32), _mm256_set1_ps(0.5));
     let fx = _mm256_floor_ps(x);
@@ -35,36 +35,36 @@ unsafe fn both(u: __m256, m: Wrap, size: i32) -> (__m256i, __m256i, __m256i) {
     else { (_mm256_min_epi32(_mm256_max_epi32(i, z), last), _mm256_min_epi32(_mm256_add_epi32(i, one), last), w) }
 }
 /// Between two times eight 16-bit values, by `w` of 256, rounded
-#[inline] #[target_feature(enable = "avx2")]
-unsafe fn between(p: __m256i, q: __m256i, w: __m256i) -> __m256i { _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(p, 8), _mm256_mullo_epi16(_mm256_sub_epi16(q, p), w)), _mm256_set1_epi16(128)), 8) }
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+unsafe fn between(p: __m256i, q: __m256i, w: __m256i) -> __m256i { _mm256_srli_epi16::<8>(_mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16::<8>(p), _mm256_mullo_epi16(_mm256_sub_epi16(q, p), w)), _mm256_set1_epi16(128))) }
 const FF: i32 = 0xff00_0000u32 as i32;
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn array(at: __m256i) -> [i32; 8] { std::mem::transmute(at) }
 /// The same for both halves
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn turn(v: __m256i, o: [i8; 16]) -> __m256i { _mm256_shuffle_epi8(v, _mm256_broadcastsi128_si256(_mm_loadu_si128(o.as_ptr() as *const __m128i))) }
 /// What two bytes or less hold as four times eight bits, as `wide` does it. `v` may have more in its upper half.
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn widen(f: F, v: __m256i) -> __m256i {
     let ff = _mm256_set1_epi32(FF);
     let part = |s: i32, m: i32| _mm256_and_si256(_mm256_srl_epi32(v, _mm_cvtsi32_si128(s)), _mm256_set1_epi32(m));
-    let x5 = |s: i32| { let e = part(s, 31); _mm256_or_si256(_mm256_slli_epi32(e, 3), _mm256_srli_epi32(e, 2)) };
-    let or = |a, b, c, d| _mm256_or_si256(_mm256_or_si256(a, _mm256_slli_epi32(b, 8)), _mm256_or_si256(_mm256_slli_epi32(c, 16), d));
+    let x5 = |s: i32| { let e = part(s, 31); _mm256_or_si256(_mm256_slli_epi32::<3>(e), _mm256_srli_epi32::<2>(e)) };
+    let or = |a, b, c, d| _mm256_or_si256(_mm256_or_si256(a, _mm256_slli_epi32::<8>(b)), _mm256_or_si256(_mm256_slli_epi32::<16>(c), d));
     match f {
         F::R8 => _mm256_or_si256(turn(v, [0, -1, -1, -1, 4, -1, -1, -1, 8, -1, -1, -1, 12, -1, -1, -1]), ff),
         F::L8 => _mm256_or_si256(turn(v, [0, 0, 0, -1, 4, 4, 4, -1, 8, 8, 8, -1, 12, 12, 12, -1]), ff),
-        F::A8 => _mm256_slli_epi32(v, 24),
+        F::A8 => _mm256_slli_epi32::<24>(v),
         F::Rg8 => _mm256_or_si256(turn(v, [0, 1, -1, -1, 4, 5, -1, -1, 8, 9, -1, -1, 12, 13, -1, -1]), ff),
         F::La8 => turn(v, [0, 0, 0, 1, 4, 4, 4, 5, 8, 8, 8, 9, 12, 12, 12, 13]),
-        F::Rgb565 => { let g = part(5, 63); or(x5(11), _mm256_or_si256(_mm256_slli_epi32(g, 2), _mm256_srli_epi32(g, 4)), x5(0), ff) }
+        F::Rgb565 => { let g = part(5, 63); or(x5(11), _mm256_or_si256(_mm256_slli_epi32::<2>(g), _mm256_srli_epi32::<4>(g)), x5(0), ff) }
         F::Rgb5a1 => or(x5(11), x5(6), x5(1), _mm256_and_si256(_mm256_sub_epi32(_mm256_setzero_si256(), part(0, 1)), ff)),
-        F::Rgba4 => { let n = or(part(12, 15), part(8, 15), part(4, 15), _mm256_slli_epi32(part(0, 15), 24)); _mm256_or_si256(n, _mm256_slli_epi32(n, 4)) }
+        F::Rgba4 => { let n = or(part(12, 15), part(8, 15), part(4, 15), _mm256_slli_epi32::<24>(part(0, 15))); _mm256_or_si256(n, _mm256_slli_epi32::<4>(n)) }
         F::Rgb8 => _mm256_or_si256(v, ff),
         _ => v,
     }
 }
 /// Eight texels side by side
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn row(f: F, z: i32, p: *const u8) -> __m256i {
     match z {
         4 => _mm256_loadu_si256(p as *const __m256i),
@@ -74,12 +74,12 @@ unsafe fn row(f: F, z: i32, p: *const u8) -> __m256i {
     }
 }
 /// Do these places lie side by side?
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn beside(at: __m256i, z: i32) -> bool { _mm256_movemask_epi8(_mm256_cmpeq_epi32(at, _mm256_add_epi32(_mm256_broadcastd_epi32(_mm256_castsi256_si128(at)), _mm256_mullo_epi32(lanes(), _mm256_set1_epi32(z))))) == -1 }
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn first(at: __m256i) -> isize { _mm_cvtsi128_si32(_mm256_castsi256_si128(at)) as isize }
 /// The texels at eight places
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn one(f: F, z: i32, p: *const u8, at: __m256i) -> __m256i {
     if beside(at, z) { return row(f, z, p.offset(first(at))); }
     let a = array(at);
@@ -87,7 +87,7 @@ unsafe fn one(f: F, z: i32, p: *const u8, at: __m256i) -> __m256i {
     widen(f, std::mem::transmute(v))
 }
 /// Those and the ones right of them
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn two(f: F, z: i32, p: *const u8, at: __m256i) -> (__m256i, __m256i) {
     let a = array(at);
     if z > 2 {
@@ -95,14 +95,14 @@ unsafe fn two(f: F, z: i32, p: *const u8, at: __m256i) -> (__m256i, __m256i) {
         let (mut x, mut y) = (_mm256_set_m128i(g(4, 5), g(0, 1)), _mm256_set_m128i(g(6, 7), g(2, 3)));
         if z == 3 { let o = [0, 1, 2, -1, 3, 4, 5, -1, 8, 9, 10, -1, 11, 12, 13, -1]; let ff = _mm256_set1_epi32(FF); (x, y) = (_mm256_or_si256(turn(x, o), ff), _mm256_or_si256(turn(y, o), ff)); }
         let (x, y) = (_mm256_castsi256_ps(x), _mm256_castsi256_ps(y));
-        return (_mm256_castps_si256(_mm256_shuffle_ps(x, y, 0x88)), _mm256_castps_si256(_mm256_shuffle_ps(x, y, 0xdd)));
+        return (_mm256_castps_si256(_mm256_shuffle_ps::<0x88>(x, y)), _mm256_castps_si256(_mm256_shuffle_ps::<0xdd>(x, y)));
     }
     let v: [u32; 8] = if z == 2 { std::array::from_fn(|k| (p.offset(a[k] as isize) as *const u32).read_unaligned()) } else { std::array::from_fn(|k| (p.offset(a[k] as isize) as *const u16).read_unaligned() as u32) };
     let v: __m256i = std::mem::transmute(v);
-    (widen(f, v), widen(f, if z == 2 { _mm256_srli_epi32(v, 16) } else { _mm256_srli_epi32(v, 8) }))
+    (widen(f, v), widen(f, if z == 2 { _mm256_srli_epi32::<16>(v) } else { _mm256_srli_epi32::<8>(v) }))
 }
 /// Eight colours of one level
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn texels(t: &Snap, l: &Lv, u: __m256, v: __m256, linear: bool) -> __m256i {
     let z = t.f.size() as i32;
     let (rows, zs) = (_mm256_set1_epi32(l.row), _mm256_set1_epi32(z));
@@ -122,10 +122,10 @@ pub unsafe fn texels(t: &Snap, l: &Lv, u: __m256, v: __m256, linear: bool) -> __
     let x1 = _mm256_mullo_epi32(x1, zs);
     mix(&[one(t.f, z, l.p, p), one(t.f, z, l.p, _mm256_add_epi32(x1, y0)), one(t.f, z, l.p, q), one(t.f, z, l.p, _mm256_add_epi32(x1, y1))], fx, fy)
 }
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn mix(p: &[__m256i; 4], fx: __m256i, fy: __m256i) -> __m256i {
     let z = _mm256_setzero_si256();
-    let (fx, fy) = (_mm256_or_si256(fx, _mm256_slli_epi32(fx, 16)), _mm256_or_si256(fy, _mm256_slli_epi32(fy, 16)));
+    let (fx, fy) = (_mm256_or_si256(fx, _mm256_slli_epi32::<16>(fx)), _mm256_or_si256(fy, _mm256_slli_epi32::<16>(fy)));
     let half = |lo: bool| {
         let c = |v: __m256i| if lo { _mm256_unpacklo_epi8(v, z) } else { _mm256_unpackhi_epi8(v, z) };
         let w = |v: __m256i| if lo { _mm256_unpacklo_epi32(v, v) } else { _mm256_unpackhi_epi32(v, v) };
@@ -135,13 +135,13 @@ unsafe fn mix(p: &[__m256i; 4], fx: __m256i, fy: __m256i) -> __m256i {
     _mm256_packus_epi16(half(true), half(false))
 }
 /// The same with places as arrays
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn texels8(t: &Snap, l: &Lv, u: &Fl, v: &Fl, linear: bool) -> [u32; 8] { std::mem::transmute(texels(t, l, _mm256_loadu_ps(u.as_ptr()), _mm256_loadu_ps(v.as_ptr()), linear)) }
 
 /// Eight lanes that need the same level, or the same two
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn level(t: &Snap, u: __m256, v: __m256, lod: __m256) -> Option<__m256i> {
-    let small = _mm256_movemask_ps(_mm256_cmp_ps(lod, _mm256_setzero_ps(), _CMP_GT_OQ));
+    let small = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GT_OQ>(lod, _mm256_setzero_ps()));
     if small == 0 { return Some(texels(t, &t.lv[0], u, v, t.smp.mag)); }
     if small != 255 { return None; }
     let last = t.n as i32 - 1;
@@ -161,7 +161,7 @@ unsafe fn level(t: &Snap, u: __m256, v: __m256, lod: __m256) -> Option<__m256i> 
     }
 }
 /// All lanes of an access to a picture
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn sample(t: &Snap, a: &Ask, bl: &mut Blocks) {
     let get = |s: &Src, i: usize| _mm256_load_ps(s.0.add(i * s.1) as *const f32);
     let sm = &t.smp;
@@ -187,7 +187,7 @@ pub unsafe fn sample(t: &Snap, a: &Ask, bl: &mut Blocks) {
             let mut same = None;
             match (rho, &a.which) {
                 (Some(r), Which::Auto(None) | Which::Grad(_)) if two => {
-                    let m = _mm256_movemask_ps(_mm256_cmp_ps(r, _mm256_set1_ps(1.), _CMP_GT_OQ));
+                    let m = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GT_OQ>(r, _mm256_set1_ps(1.)));
                     if m == 0 { same = Some(sm.mag); } else if m == 255 { same = Some(sm.min); } else { lod = std::array::from_fn(|k| (m >> k & 1) as f32); }
                 }
                 _ => {
@@ -209,22 +209,22 @@ pub unsafe fn sample(t: &Snap, a: &Ask, bl: &mut Blocks) {
         let m = _mm256_set1_epi32(255);
         let give = |j: usize, v: __m256i| if !a.out[j].is_null() { _mm256_store_ps(a.out[j].add(i) as *mut f32, _mm256_mul_ps(_mm256_cvtepi32_ps(v), k)); };
         give(0, _mm256_and_si256(c, m));
-        give(1, _mm256_and_si256(_mm256_srli_epi32(c, 8), m));
-        give(2, _mm256_and_si256(_mm256_srli_epi32(c, 16), m));
-        give(3, _mm256_srli_epi32(c, 24));
+        give(1, _mm256_and_si256(_mm256_srli_epi32::<8>(c), m));
+        give(2, _mm256_and_si256(_mm256_srli_epi32::<16>(c), m));
+        give(3, _mm256_srli_epi32::<24>(c));
     }
 }
 
 /// Four channels between 0 and 1 as bytes
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn pack(c: [__m256; 4]) -> __m256i {
     let q = |v: __m256| _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(v, _mm256_setzero_ps()), _mm256_set1_ps(1.)), _mm256_set1_ps(255.)), _mm256_set1_ps(0.5)));
-    _mm256_or_si256(_mm256_or_si256(q(c[0]), _mm256_slli_epi32(q(c[1]), 8)), _mm256_or_si256(_mm256_slli_epi32(q(c[2]), 16), _mm256_slli_epi32(q(c[3]), 24)))
+    _mm256_or_si256(_mm256_or_si256(q(c[0]), _mm256_slli_epi32::<8>(q(c[1]))), _mm256_or_si256(_mm256_slli_epi32::<16>(q(c[2])), _mm256_slli_epi32::<24>(q(c[3]))))
 }
-#[inline] #[target_feature(enable = "avx2")]
-unsafe fn div(v: __m256i) -> __m256i { let t = _mm256_add_epi16(v, _mm256_set1_epi16(128)); _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8) }
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+unsafe fn div(v: __m256i) -> __m256i { let t = _mm256_add_epi16(v, _mm256_set1_epi16(128)); _mm256_srli_epi16::<8>(_mm256_add_epi16(t, _mm256_srli_epi16::<8>(t))) }
 /// Eight new colours into the picture where `m` is set. False: this kind of mixing is not done here.
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn put(w: &Writer, s: __m256i, d: *mut u32, m: __m256i) {
     let d = d as *mut __m256i;
     let force = _mm256_set1_epi32(if w.alpha { 0 } else { 0xff00_0000u32 as i32 });
@@ -247,7 +247,7 @@ pub unsafe fn put(w: &Writer, s: __m256i, d: *mut u32, m: __m256i) {
             match how {
                 How::Pre => _mm256_add_epi16(x, div(_mm256_mullo_epi16(y, _mm256_sub_epi16(f, al)))),
                 How::Add => _mm256_add_epi16(div(_mm256_mullo_epi16(x, al)), y),
-                How::OverA => { let r = div(_mm256_add_epi16(_mm256_mullo_epi16(x, al), _mm256_mullo_epi16(y, _mm256_sub_epi16(f, al)))); let q = _mm256_add_epi16(x, div(_mm256_mullo_epi16(y, _mm256_sub_epi16(f, x)))); _mm256_blend_epi16(r, q, 0x88) }
+                How::OverA => { let r = div(_mm256_add_epi16(_mm256_mullo_epi16(x, al), _mm256_mullo_epi16(y, _mm256_sub_epi16(f, al)))); let q = _mm256_add_epi16(x, div(_mm256_mullo_epi16(y, _mm256_sub_epi16(f, x)))); _mm256_blend_epi16::<0x88>(r, q) }
                 _ => div(_mm256_add_epi16(_mm256_mullo_epi16(x, al), _mm256_mullo_epi16(y, _mm256_sub_epi16(f, al)))),
             }
         };
@@ -258,7 +258,7 @@ pub unsafe fn put(w: &Writer, s: __m256i, d: *mut u32, m: __m256i) {
     _mm256_storeu_si256(d, _mm256_or_si256(_mm256_blendv_epi8(old, new, m), force));
 }
 /// Colours of `n` times eight pixels from the registers of a shader: `c` says where each channel is
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn colours(w: &Writer, c: &[Src; 4], live: *const W, n: usize, x: &[u8], y: &[u8], to: *mut u32) {
     for j in 0..n {
         let m = _mm256_load_si256(live.add(j) as *const __m256i);
@@ -270,10 +270,10 @@ pub unsafe fn colours(w: &Writer, c: &[Src; 4], live: *const W, n: usize, x: &[u
 
 // ---- shaders that multiply a picture with a colour: a line of a tile at a time ----
 const LANES: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn lanes() -> __m256i { _mm256_loadu_si256(LANES.as_ptr() as *const __m256i) }
 /// Pixels l..r of a line; `s`, `d` and the mask begin at the left of the tile.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn line(w: &Writer, s: *const u32, d: *mut u32, l: i32, r: i32, mk: Option<*const u32>) {
     let mut x = l & !7;
     while x < r {
@@ -283,7 +283,7 @@ pub unsafe fn line(w: &Writer, s: *const u32, d: *mut u32, l: i32, r: i32, mk: O
     }
 }
 /// Every channel times `by` of 256
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn times(o: *mut u32, a: usize, e: usize, by: &[u32; 4]) {
     let z = _mm256_setzero_si256();
     let w = _mm256_set1_epi64x((by[0] as u64 | (by[1] as u64) << 16 | (by[2] as u64) << 32 | (by[3] as u64) << 48) as i64);
@@ -291,13 +291,13 @@ pub unsafe fn times(o: *mut u32, a: usize, e: usize, by: &[u32; 4]) {
     while x < e {
         let p = o.add(x) as *mut __m256i;
         let v = _mm256_loadu_si256(p);
-        let f = |v: __m256i| _mm256_srli_epi16(_mm256_add_epi16(_mm256_mullo_epi16(v, w), _mm256_set1_epi16(128)), 8);
+        let f = |v: __m256i| _mm256_srli_epi16::<8>(_mm256_add_epi16(_mm256_mullo_epi16(v, w), _mm256_set1_epi16(128)));
         _mm256_storeu_si256(p, _mm256_packus_epi16(f(_mm256_unpacklo_epi8(v, z)), f(_mm256_unpackhi_epi8(v, z))));
         x += 8;
     }
 }
 /// Every channel times a value that changes from pixel to pixel, or two of them, and something more. `c`, `two`, `wp`: planes, see raster.rs
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn tint(o: *mut u32, a: usize, e: usize, y: i32, c: &[[f32; 3]; 4], two: &[Option<[f32; 3]>; 4], fixed: &[bool; 4], wp: &[f32; 3], flat: bool, ad: &[f32; 4], alone: bool) {
     let steps = _mm256_cvtepi32_ps(lanes());
     let m = _mm256_set1_epi32(255);
@@ -309,7 +309,7 @@ pub unsafe fn tint(o: *mut u32, a: usize, e: usize, y: i32, c: &[[f32; 3]; 4], t
         let w = if flat { xs } else { _mm256_div_ps(_mm256_set1_ps(1.), pl(wp)) };
         let p = o.add(x) as *mut __m256i;
         let v = _mm256_loadu_si256(p);
-        let v = [v, _mm256_srli_epi32(v, 8), _mm256_srli_epi32(v, 16), _mm256_srli_epi32(v, 24)];
+        let v = [v, _mm256_srli_epi32::<8>(v), _mm256_srli_epi32::<16>(v), _mm256_srli_epi32::<24>(v)];
         let r = std::array::from_fn(|i| {
             let q = if flat { pl(&c[i]) } else if fixed[i] { _mm256_set1_ps(c[i][0]) } else { _mm256_mul_ps(pl(&c[i]), w) };
             let q = match &two[i] { Some(c) => _mm256_mul_ps(q, if flat { pl(c) } else { _mm256_mul_ps(pl(c), w) }), None => q };
@@ -320,23 +320,23 @@ pub unsafe fn tint(o: *mut u32, a: usize, e: usize, y: i32, c: &[[f32; 3]; 4], t
         x += 8;
     }
 }
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn between8(a: __m256i, b: __m256i, f: __m256i) -> __m256i {
     let z = _mm256_setzero_si256();
-    let f = _mm256_or_si256(f, _mm256_slli_epi32(f, 16));
+    let f = _mm256_or_si256(f, _mm256_slli_epi32::<16>(f));
     _mm256_packus_epi16(between(_mm256_unpacklo_epi8(a, z), _mm256_unpacklo_epi8(b, z), _mm256_unpacklo_epi32(f, f)), between(_mm256_unpackhi_epi8(a, z), _mm256_unpackhi_epi8(b, z), _mm256_unpackhi_epi32(f, f)))
 }
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn store(o: *mut u32, v: __m256i, n: usize) { if n >= 8 { _mm256_storeu_si256(o as *mut __m256i, v); } else { let mut b = [0u32; 8]; _mm256_storeu_si256(b.as_mut_ptr() as *mut __m256i, v); std::ptr::copy_nonoverlapping(b.as_ptr(), o, n); } }
 /// Two lines of a picture become one, by `f` of 256.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn rows(p: *const u32, q: *const u32, f: u32, n: usize, o: *mut u32) {
     let f = _mm256_set1_epi32(f as i32);
     let mut i = 0;
     while i < n { let k = i.min(n - 8); _mm256_storeu_si256(o.add(k) as *mut __m256i, between8(_mm256_loadu_si256(p.add(k) as *const __m256i), _mm256_loadu_si256(q.add(k) as *const __m256i), f)); i += 8; }
 }
 /// Pixels between neighbours of one line, `lo` its first one, places in 1/65536. One more is there behind the last one.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn along(buf: *const u32, x: i32, dx: i32, lo: i32, last: i32, inside: bool, o: *mut u32, n: usize) {
     let (d, z, end) = (_mm256_set1_epi32(dx), _mm256_setzero_si256(), _mm256_set1_epi32(last));
     let mut k = 0;
@@ -344,17 +344,17 @@ pub unsafe fn along(buf: *const u32, x: i32, dx: i32, lo: i32, last: i32, inside
         // lanes that nobody needs look where the last one does
         let at = _mm256_min_epi32(_mm256_add_epi32(_mm256_set1_epi32(k as i32), lanes()), _mm256_set1_epi32(n as i32 - 1));
         let xx = _mm256_add_epi32(_mm256_set1_epi32(x), _mm256_mullo_epi32(d, at));
-        let i = _mm256_srai_epi32(xx, 16);
-        let (a, b) = if inside { two(F::Rgba8, 4, buf as *const u8, _mm256_slli_epi32(_mm256_sub_epi32(i, _mm256_set1_epi32(lo)), 2)) } else {
-            let g = |i: __m256i| one(F::Rgba8, 4, buf as *const u8, _mm256_slli_epi32(_mm256_sub_epi32(_mm256_min_epi32(_mm256_max_epi32(i, z), end), _mm256_set1_epi32(lo)), 2));
+        let i = _mm256_srai_epi32::<16>(xx);
+        let (a, b) = if inside { two(F::Rgba8, 4, buf as *const u8, _mm256_slli_epi32::<2>(_mm256_sub_epi32(i, _mm256_set1_epi32(lo)))) } else {
+            let g = |i: __m256i| one(F::Rgba8, 4, buf as *const u8, _mm256_slli_epi32::<2>(_mm256_sub_epi32(_mm256_min_epi32(_mm256_max_epi32(i, z), end), _mm256_set1_epi32(lo))));
             (g(i), g(_mm256_add_epi32(i, _mm256_set1_epi32(1))))
         };
-        store(o.add(k), between8(a, b, _mm256_and_si256(_mm256_srli_epi32(xx, 8), _mm256_set1_epi32(255))), n - k);
+        store(o.add(k), between8(a, b, _mm256_and_si256(_mm256_srli_epi32::<8>(xx), _mm256_set1_epi32(255))), n - k);
         k += 8;
     }
 }
 /// Straight through a picture, but not along its lines. Outside of it the pixels at its edges count.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn across(p: *const u32, row: i32, size: [i32; 2], x: [i32; 2], d: [i32; 2], linear: bool, inside: bool, o: *mut u32, n: usize) {
     let z = _mm256_setzero_si256();
     let r = _mm256_set1_epi32(row);
@@ -363,15 +363,15 @@ pub unsafe fn across(p: *const u32, row: i32, size: [i32; 2], x: [i32; 2], d: [i
         let at = _mm256_min_epi32(_mm256_add_epi32(_mm256_set1_epi32(k as i32), lanes()), _mm256_set1_epi32(n as i32 - 1));
         let go = |i: usize| _mm256_add_epi32(_mm256_set1_epi32(x[i]), _mm256_mullo_epi32(_mm256_set1_epi32(d[i]), at));
         let (xs, ys) = (go(0), go(1));
-        let (xi, yi) = (_mm256_srai_epi32(xs, 16), _mm256_srai_epi32(ys, 16));
+        let (xi, yi) = (_mm256_srai_epi32::<16>(xs), _mm256_srai_epi32::<16>(ys));
         let back = |v: __m256i, i: usize| if inside { v } else { _mm256_min_epi32(_mm256_max_epi32(v, z), _mm256_set1_epi32(size[i] - 1)) };
-        let get = |x: __m256i, y: __m256i| one(F::Rgba8, 4, p as *const u8, _mm256_slli_epi32(_mm256_add_epi32(_mm256_mullo_epi32(y, r), x), 2));
+        let get = |x: __m256i, y: __m256i| one(F::Rgba8, 4, p as *const u8, _mm256_slli_epi32::<2>(_mm256_add_epi32(_mm256_mullo_epi32(y, r), x)));
         let v = if !linear { get(back(xi, 0), back(yi, 1)) } else {
             let m = _mm256_set1_epi32(255);
-            let (fx, fy) = (_mm256_and_si256(_mm256_srli_epi32(xs, 8), m), _mm256_and_si256(_mm256_srli_epi32(ys, 8), m));
+            let (fx, fy) = (_mm256_and_si256(_mm256_srli_epi32::<8>(xs), m), _mm256_and_si256(_mm256_srli_epi32::<8>(ys), m));
             if inside {
                 let i = _mm256_add_epi32(_mm256_mullo_epi32(yi, r), xi);
-                let ((a, b), (c, d)) = (two(F::Rgba8, 4, p as *const u8, _mm256_slli_epi32(i, 2)), two(F::Rgba8, 4, p as *const u8, _mm256_slli_epi32(_mm256_add_epi32(i, r), 2)));
+                let ((a, b), (c, d)) = (two(F::Rgba8, 4, p as *const u8, _mm256_slli_epi32::<2>(i)), two(F::Rgba8, 4, p as *const u8, _mm256_slli_epi32::<2>(_mm256_add_epi32(i, r))));
                 mix(&[a, b, c, d], fx, fy)
             } else {
                 let e = _mm256_set1_epi32(1);
@@ -385,27 +385,27 @@ pub unsafe fn across(p: *const u32, row: i32, size: [i32; 2], x: [i32; 2], d: [i
 }
 
 /// A line of a picture as four times eight bits per pixel, as far as eight of them are left. Says how many it has done.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn unpack(f: F, z: i32, p: *const u8, o: *mut u32, n: usize) -> usize {
     let mut x = 0;
     while x + 8 + (z == 3) as usize * 2 <= n { _mm256_storeu_si256(o.add(x) as *mut __m256i, row(f, z, p.add(x * z as usize))); x += 8; }
     x
 }
 /// The other way round for pixels of three bytes
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn three(s: *const u32, o: *mut u8, n: usize) -> usize {
     let mut x = 0;
     while x + 10 <= n {
         let v = turn(_mm256_loadu_si256(s.add(x) as *const __m256i), [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1]);
         _mm_storeu_si128(o.add(x * 3) as *mut __m128i, _mm256_castsi256_si128(v));
-        _mm_storeu_si128(o.add(x * 3 + 12) as *mut __m128i, _mm256_extracti128_si256(v, 1));
+        _mm_storeu_si128(o.add(x * 3 + 12) as *mut __m128i, _mm256_extracti128_si256::<1>(v));
         x += 8;
     }
     x
 }
 
 /// Stencil and depth for eight pixels: `n` is their depth, `st` and `zo` what is there. Who passes?
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn tests(side: Option<&Side>, ztest: Option<u8>, zwrite: bool, st: *mut u8, zo: *mut u32, n: __m256i, mut m: __m256i, write: bool) -> __m256i {
     let all = _mm256_set1_epi32(-1);
     let not = |v| _mm256_xor_si256(v, all);
@@ -426,7 +426,7 @@ pub unsafe fn tests(side: Option<&Side>, ztest: Option<u8>, zwrite: bool, st: *m
             let w = _mm256_and_si256(m, _mm256_set1_epi32(d.wmask as i32));
             let new = _mm256_or_si256(_mm256_and_si256(new, w), _mm256_andnot_si256(w, v));
             let b = turn(new, [0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
-            _mm_storel_epi64(st as *mut __m128i, _mm_unpacklo_epi32(_mm256_castsi256_si128(b), _mm256_extracti128_si256(b, 1)));
+            _mm_storel_epi64(st as *mut __m128i, _mm_unpacklo_epi32(_mm256_castsi256_si128(b), _mm256_extracti128_si256::<1>(b)));
         }
         m = _mm256_and_si256(m, pass);
     }
@@ -435,22 +435,22 @@ pub unsafe fn tests(side: Option<&Side>, ztest: Option<u8>, zwrite: bool, st: *m
     m
 }
 /// As in math.rs
-#[inline] #[target_feature(enable = "avx2")]
+#[inline] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 unsafe fn log2v(x: __m256) -> __m256 {
     let u = _mm256_castps_si256(x);
-    let e = _mm256_srai_epi32(_mm256_sub_epi32(u, _mm256_set1_epi32(0x3f35_04f3)), 23);
-    let m = _mm256_castsi256_ps(_mm256_sub_epi32(u, _mm256_slli_epi32(e, 23)));
+    let e = _mm256_srai_epi32::<23>(_mm256_sub_epi32(u, _mm256_set1_epi32(0x3f35_04f3)));
+    let m = _mm256_castsi256_ps(_mm256_sub_epi32(u, _mm256_slli_epi32::<23>(e)));
     let one = _mm256_set1_ps(1.);
     let t = _mm256_div_ps(_mm256_sub_ps(m, one), _mm256_add_ps(m, one));
     let q = _mm256_mul_ps(t, t);
     let mut p = _mm256_set1_ps(0.320_598_9);
     for k in [0.412_198_6, 0.577_078, 0.961_796_7, 2.885_390_1] { p = _mm256_add_ps(_mm256_set1_ps(k), _mm256_mul_ps(q, p)); }
     let r = _mm256_add_ps(_mm256_cvtepi32_ps(e), _mm256_mul_ps(t, p));
-    _mm256_blendv_ps(r, x, _mm256_cmp_ps(x, _mm256_set1_ps(f32::INFINITY), _CMP_EQ_OQ))
+    _mm256_blendv_ps(r, x, _mm256_cmp_ps::<_CMP_EQ_OQ>(x, _mm256_set1_ps(f32::INFINITY)))
 }
 
 /// Texels by their numbers; outside there is nothing. False: the lanes look at different levels.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn texel(t: &Snap, a: &Ask) -> bool {
     let z = t.f.size() as i32;
     let less = _mm256_set1_epi32(-1);
@@ -470,16 +470,16 @@ pub unsafe fn texel(t: &Snap, a: &Ask) -> bool {
         let (m, k) = (_mm256_set1_epi32(255), _mm256_set1_ps(255.));
         let give = |j: usize, v: __m256i| if !a.out[j].is_null() { _mm256_store_ps(a.out[j].add(i) as *mut f32, _mm256_div_ps(_mm256_cvtepi32_ps(v), k)); };
         give(0, _mm256_and_si256(c, m));
-        give(1, _mm256_and_si256(_mm256_srli_epi32(c, 8), m));
-        give(2, _mm256_and_si256(_mm256_srli_epi32(c, 16), m));
-        give(3, _mm256_srli_epi32(c, 24));
+        give(1, _mm256_and_si256(_mm256_srli_epi32::<8>(c), m));
+        give(2, _mm256_and_si256(_mm256_srli_epi32::<16>(c), m));
+        give(3, _mm256_srli_epi32::<24>(c));
     }
     true
 }
 
 /// Pixels of one line that is drawn bigger than it is: places in 1/65536, `dx` further each time, but at most one texel.
 /// May write up to seven more than `n`. Says how many are done; the rest is too near to the end of the line.
-#[target_feature(enable = "avx2")]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 pub unsafe fn steps(p: *const u32, x: i32, dx: i32, w: i32, o: *mut u32, n: usize) -> usize {
     let far = _mm256_mullo_epi32(_mm256_set1_epi32(dx), lanes());
     let mut k = 0;
@@ -487,7 +487,7 @@ pub unsafe fn steps(p: *const u32, x: i32, dx: i32, w: i32, o: *mut u32, n: usiz
         let x = x + dx * k as i32;
         let a = x >> 16;
         if a + 8 > w { break; }
-        let i = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_set1_epi32(x), far), 16), _mm256_set1_epi32(a));
+        let i = _mm256_sub_epi32(_mm256_srai_epi32::<16>(_mm256_add_epi32(_mm256_set1_epi32(x), far)), _mm256_set1_epi32(a));
         _mm256_storeu_si256(o.add(k) as *mut __m256i, _mm256_permutevar8x32_epi32(_mm256_loadu_si256(p.add(a as usize) as *const __m256i), i));
         k += 8;
     }
