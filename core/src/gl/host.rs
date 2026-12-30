@@ -492,15 +492,21 @@ pub fn upload(c: &mut Context, f: impl FnOnce(&mut Context)) {
     d.glPixelStorei(0x0cf5, 4);
     d.plain(false, &s, b, true);
 }
-/// The texture that is bound becomes the same as another one (images of EGL).
-pub fn same(c: &mut Context, target: u32, n: u32) {
+/// A texture that an image of EGL is made of
+#[derive(Clone)]
+pub struct Of(Rc<Group>, u32);
+pub fn image(c: &Context, n: u32) -> Of { Of(c.gpu.as_ref().unwrap().g.clone(), n) }
+/// The texture that is bound becomes the same as the one of the image. False: that one belongs to contexts which have nothing in common with this one, and there is no way to it.
+pub fn same(c: &mut Context, target: u32, Of(of, n): &Of) -> bool {
+    if !c.gpu.as_ref().is_some_and(|g| Rc::ptr_eq(&g.g, of)) { return false; }
     let (k, u) = ((target == 0x8d65) as usize, c.unit);
     let t = unit(c, u)[k];
-    if t == 0 { return; }
-    { let g = c.gpu.as_ref().unwrap(); let from = g.g.same.borrow().get(&n).copied().unwrap_or(n); g.g.same.borrow_mut().insert(t, from); }
+    if t == 0 { return true; }
+    { let g = c.gpu.as_ref().unwrap(); let from = g.g.same.borrow().get(n).copied().unwrap_or(*n); g.g.same.borrow_mut().insert(t, from); }
     let d = card();
     d.now(c.gpu.as_ref().unwrap().h);
     if k == 0 { d.glBindTexture(0x0de1, truth(c, t)); }
+    true
 }
 /// The name of the texture that is bound, one for videos or a plain one
 pub fn bound(c: &mut Context, video: bool) -> u32 { let u = c.unit; unit(c, u)[video as usize] }

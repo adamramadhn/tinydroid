@@ -115,6 +115,7 @@ pub fn part<T>(h: i64) -> Option<std::rc::Rc<T>> { if h == 0 { return None; } le
 pub fn unshare<T>() -> u64 { fn d<T>(p: u64) { unsafe { drop(std::rc::Rc::from_raw(p as usize as *const T)) } } end(d::<T>) }
 pub fn ext_roots(vm: &mut Vm, full: bool, f: &mut dyn FnMut(&mut Ref)) {
     let p = vm.proc();
+    for r in p.gl.held.values_mut() { f(r); }
     for (i, c) in p.ctx.iter_mut() {
         // as with the frames: who did not run has nothing new
         if !full && vm.threads.get(*i as usize).map_or(false, |t| t.as_ref().map_or(false, |t| !t.fresh)) { continue; }

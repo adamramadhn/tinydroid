@@ -229,6 +229,8 @@ class Platform {
             eq(new String(Files.readAllBytes(Paths.get("/proc/mounts"))).contains(" /storage/emulated "), true); eq(new String(Files.readAllBytes(Paths.get("/proc/self/mountinfo"))).contains(" /data "), true);
             // what is a link says so; the program is one too, and Dart copies garbage when it is not
             eq(Class.forName("android.os.SELinux").getMethod("getContext").invoke(null).toString().startsWith("u:r:untrusted_app:s0:c"), true);
+            // the core library asks for which version of Android the app was made
+            Class<?> r = Class.forName("dalvik.system.VMRuntime"); eq(r.getMethod("getTargetSdkVersion").invoke(r.getMethod("getRuntime").invoke(null)), s.getApplicationInfo().targetSdkVersion);
             eq((Os.lstat("/proc/self/exe").st_mode & OsConstants.S_IFMT) == OsConstants.S_IFLNK, true); eq(Os.readlink("/proc/self/exe"), "/system/bin/app_process64"); eq(Files.isSymbolicLink(java.nio.file.Paths.get("/proc/self/exe")), true); eq(new File("/proc/self/exe").exists(), true);
             eq(Os.sysconf(OsConstants._SC_PAGESIZE), 4096L); eq(Os.sysconf(OsConstants._SC_CLK_TCK), 100L); eq(Os.sysconf(OsConstants._SC_NPROCESSORS_CONF), (long) Runtime.getRuntime().availableProcessors());
         });

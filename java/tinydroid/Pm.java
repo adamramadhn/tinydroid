@@ -34,6 +34,9 @@ public abstract class Pm extends IPackageManager.Stub {
     /** The storage that all apps lie on, as every phone calls its own (StorageManager.UUID_DEFAULT). Some send it on as a text, and break off if there is none. */
     private static final java.util.UUID STORAGE = new java.util.UUID(0x412176649172527aL, 0xb3d5edabb50a7d69L);
     static final String[] FEATURES = { "android.hardware.touchscreen", "android.hardware.touchscreen.multitouch", "android.hardware.touchscreen.multitouch.distinct", "android.hardware.faketouch", "android.hardware.screen.portrait", "android.hardware.screen.landscape", "android.hardware.wifi", "android.hardware.ram.low", "android.hardware.audio.output", "android.software.input_methods", "android.software.print" };
+    /** What a television has and other devices do not, and what it has not: the mouse is a finger there as well, but no app may count on one. */
+    private static final String[] TV = { PackageManager.FEATURE_TELEVISION, PackageManager.FEATURE_LEANBACK };
+    private static final List<String> NO_TV = Arrays.asList("android.hardware.touchscreen", "android.hardware.touchscreen.multitouch", "android.hardware.touchscreen.multitouch.distinct", "android.hardware.screen.portrait");
 
     PackageParser.Package install(String path) throws Exception {
         PackageParser.Package p = read(path);
@@ -256,10 +259,11 @@ public abstract class Pm extends IPackageManager.Stub {
     /** With a SIM card this is a phone, without one a tablet: apps that want a number ask for it. */
     private static final String[] PHONE = { "android.hardware.telephony", "android.hardware.telephony.gsm" };
     private static boolean phone() { return "READY".equals(android.os.SystemProperties.get("gsm.sim.state")); }
-    public boolean hasSystemFeature(String f, int v) { for (String s : FEATURES) if (s.equals(f)) return true; return (PHONE[0].equals(f) || PHONE[1].equals(f)) && phone() || f.equals(PackageManager.FEATURE_WEBVIEW) && WebEngine.able(); }
+    private static ArrayList<String> features() { ArrayList<String> l = new ArrayList<>(Arrays.asList(FEATURES)); if (Boot.tv()) { l.removeAll(NO_TV); Collections.addAll(l, TV); } return l; }
+    public boolean hasSystemFeature(String f, int v) { return features().contains(f) || (PHONE[0].equals(f) || PHONE[1].equals(f)) && phone() || f.equals(PackageManager.FEATURE_WEBVIEW) && WebEngine.able(); }
     public ParceledListSlice getSystemAvailableFeatures() {
         ArrayList<FeatureInfo> l = new ArrayList<>();
-        ArrayList<String> n = new ArrayList<>(Arrays.asList(FEATURES));
+        ArrayList<String> n = features();
         if (phone()) Collections.addAll(n, PHONE);
         if (WebEngine.able()) n.add(PackageManager.FEATURE_WEBVIEW);
         for (String s : n) { FeatureInfo f = new FeatureInfo(); f.name = s; l.add(f); }

@@ -228,7 +228,7 @@ fn pfd(vm: &mut Vm, m: &Assets, c: usize, name: &str, off: Ref) -> NRes {
 fn from_fd(vm: &mut Vm, format: u32, fd: Ref, name: Ref, part: Option<(u64, u64)>, flags: u32) -> NRes {
     let name = if name == 0 { String::new() } else { vm.str_get(name) };
     let fd = crate::natives::io::fd_int(vm, fd);
-    let size = vm.ext.files.fstat(fd).map_or(0, |s| s.size);
+    let size = vm.ext.files.length(fd).unwrap_or(0);
     let (at, n) = part.unwrap_or((0, size));
     let mut b = vec![0; if at > size { 0 } else { n.min(size - at) as usize }];
     let mut got = 0;

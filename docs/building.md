@@ -37,6 +37,8 @@ A stable Rust from the last months is fine; 1.97 and 1.99 are known to work. A c
 | `tests/<app>/` | nothing, the scripts build their apps with `tests/apk.sh` |
 | `tools/mkimage.py` | the image: by hand as [below](#the-system-image), or delete `image/` and run `tools/dev/setup.sh`, which fetches the package again; then `tools/dev/java.sh` |
 
+The `Makefile` has short names for these commands and those of [testing.md](testing.md): `make` lists them.
+
 The profile `quick` is for work: a few per cent slower than a release, and much faster to build.
 
 ## With and without test switches
