@@ -7,7 +7,7 @@ use std::ffi::c_void;
 const ROOM: usize = 8 << 20;
 pub type Work = unsafe extern "C" fn(*mut c_void);
 
-#[cfg(any(all(unix, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(any(all(unix, target_arch = "x86_64"), all(unix, target_arch = "aarch64")))]
 mod way {
     use super::*;
     // (saves where this stack is, goes on with the other one; what a function has to keep is on the stack that is left)
@@ -26,6 +26,7 @@ mod way {
         "ldr x9, [sp, #160]", "msr fpcr, x9", "ldp d14, d15, [sp, #144]", "ldp d12, d13, [sp, #128]", "ldp d10, d11, [sp, #112]", "ldp d8, d9, [sp, #96]",
         "ldp x29, x30, [sp, #80]", "ldp x27, x28, [sp, #64]", "ldp x25, x26, [sp, #48]", "ldp x23, x24, [sp, #32]", "ldp x21, x22, [sp, #16]", "ldp x19, x20, [sp]", "add sp, sp, #176", "ret");
     extern "C" {
+        #[cfg_attr(all(target_arch = "aarch64", target_os = "linux"), link_name = "_tinydroid_swap")]
         fn tinydroid_swap(from: *mut usize, to: usize);
         fn mmap(at: *mut c_void, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
         fn munmap(at: *mut c_void, n: usize) -> i32;
@@ -92,7 +93,7 @@ mod way {
     impl Drop for Stack { fn drop(&mut self) { unsafe { DeleteFiber(self.own); } } }
     unsafe extern "system" fn begin(_: *mut c_void) { super::begin() }
 }
-#[cfg(not(any(windows, all(unix, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
+#[cfg(not(any(windows, all(unix, target_arch = "x86_64"), all(unix, target_arch = "aarch64"))))]
 mod way {
     pub struct Stack;
     impl Stack { pub fn new() -> Option<Box<Stack>> { None } pub fn enter(&mut self) {} pub fn leave(&mut self) {} }
@@ -133,7 +134,7 @@ pub fn inside() -> bool { unsafe { !NOW.is_null() } }
 /// Whoever called `run` or `more` goes on; this one does when it is called again.
 pub fn aside() { unsafe { if let Some(f) = NOW.as_mut() { f.s.leave(); } } }
 
-#[cfg(all(test, any(windows, all(unix, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
+#[cfg(all(test, any(windows, all(unix, target_arch = "x86_64"), all(unix, target_arch = "aarch64"))))]
 mod tests {
     use super::*;
     unsafe extern "C" fn count(p: *mut c_void) { let n = p as *mut f64; for _ in 0..3 { *n = (*n + 1.5) * 2.; aside(); } }

@@ -49,7 +49,7 @@ const LOOKUP: u64 = 3;
 const SLICE: u64 = 4;
 const FELL: u64 = 5;
 
-extern "C" { fn tinydroid_enter(own: usize, code: u64); fn tinydroid_leave(); }
+extern "C" { #[cfg_attr(target_os = "linux", link_name = "_tinydroid_enter")] fn tinydroid_enter(own: usize, code: u64); #[cfg_attr(target_os = "linux", link_name = "_tinydroid_leave")] fn tinydroid_leave(); }
 core::arch::global_asm!(
     // (own, code): all registers of the guest, and there. x16 and x17 are put right by the code itself.
     ".globl _tinydroid_enter", ".p2align 4", "_tinydroid_enter:",

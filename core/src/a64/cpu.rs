@@ -73,11 +73,13 @@ impl Default for Cpu { fn default() -> Cpu { Cpu { x: [0; 32], sp: 0, pc: 0, v: 
 #[inline(always)] pub fn rm(i: u32) -> usize { (i >> 16 & 31) as usize }
 #[inline(always)] pub fn sext(v: u64, b: u32) -> u64 { ((v << (64 - b)) as i64 >> (64 - b)) as u64 }
 
+/// How many bits an address has: Linux gives an ARM64 program all 48, and puts libraries, stacks and the program itself near the end
+pub const WIDE: u32 = if cfg!(all(target_arch = "aarch64", target_os = "linux")) { 48 } else { 47 };
 /// Lowest address a program may touch; anything below is a null pointer.
 const LOW: u64 = 0x1000;
 /// End of the address space. In a web page that is the end of memory.
 #[cfg(not(target_arch = "wasm32"))]
-#[inline(always)] fn top() -> u64 { 1 << 47 }
+#[inline(always)] fn top() -> u64 { 1 << WIDE }
 #[cfg(target_arch = "wasm32")]
 #[inline(always)] fn top() -> u64 { (core::arch::wasm32::memory_size(0) as u64 * 65536) - 16 }
 impl Cpu {
@@ -92,13 +94,13 @@ impl Cpu {
     /// Where an address that was just used leads, without its top byte if that says something of its own
     fn home(&self, a: u64) -> u64 { if self.plain(a) { a } else { a & 0x00ff_ffff_ffff_ffff } }
     // memory that is not there faults here (trap.rs): nothing may have changed yet, and nothing may be left out because nobody needs the result
-    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
+    #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
     #[inline(always)] pub fn ld<T: Copy + Default>(&mut self, a: u64) -> T { let mut a = a; if a.wrapping_sub(LOW) >= top() - LOW { a = self.far(a); if a == 0 { return T::default(); } } let v = unsafe { (a as usize as *const T).read_volatile() }; std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst); v }
-    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
+    #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
     #[inline(always)] pub fn st<T: Copy>(&mut self, a: u64, v: T) { let mut a = a; if a.wrapping_sub(LOW) >= top() - LOW { a = self.far(a); if a == 0 { return; } } unsafe { (a as usize as *mut T).write_volatile(v) } std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst); }
-    #[cfg(not(any(target_arch = "x86_64", target_os = "macos")))]
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", unix))))]
     #[inline(always)] pub fn ld<T: Copy + Default>(&mut self, a: u64) -> T { if self.bad(a) { return T::default(); } unsafe { (a as usize as *const T).read_unaligned() } }
-    #[cfg(not(any(target_arch = "x86_64", target_os = "macos")))]
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", unix))))]
     #[inline(always)] pub fn st<T: Copy>(&mut self, a: u64, v: T) { if self.bad(a) { return; } unsafe { (a as usize as *mut T).write_unaligned(v) } }
     pub fn cond(&self, c: u32) -> bool {
         let r = match c >> 1 { 0 => self.z, 1 => self.c, 2 => self.n, 3 => self.vf, 4 => self.c && !self.z, 5 => self.n == self.vf, 6 => self.n == self.vf && !self.z, _ => return true };
@@ -127,7 +129,7 @@ impl Cpu {
     pub fn run(&mut self, n: u32) -> (Stop, u32) {
         #[cfg(target_arch = "x86_64")]
         if super::jit::on() { return super::jit::run(self, n); }
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        #[cfg(all(target_arch = "aarch64", unix))]
         if n >= super::jit::FEW && super::jit::on() { return self.go(n, 3); }
         self.interpret(n)
     }
@@ -140,7 +142,7 @@ impl Cpu {
     pub fn stroll(&mut self, n: u32) -> (Stop, u32) { self.go(n, 2) }
     fn go(&mut self, n: u32, how: u32) -> (Stop, u32) {
         self.stop = None;
-        #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
+        #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
         let used = {
             #[cfg(target_arch = "aarch64")]
             extern "C" fn steps(c: u64, n: u64) -> u64 { let c = unsafe { &mut *(c as *mut Cpu) }; if n & 3 == 3 { super::jit::steps(c, (n >> 2) as u32) as u64 } else { c.steps((n >> 2) as u32, n as u32 & 3) as u64 } }
@@ -152,12 +154,12 @@ impl Cpu {
                 None => { if self.fetch { self.fetch = false; self.pc += 4; } self.stop = Some(Stop::Fault(super::trap::address())); 1 }
             }
         };
-        #[cfg(not(any(target_arch = "x86_64", target_os = "macos")))]
+        #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", unix))))]
         let used = self.steps(n, how);
         match self.stop.take() { None => (Stop::Budget, used), Some(s) => { if matches!(s, Stop::Undef(_) | Stop::Fault(_) | Stop::Brk(_)) { self.pc -= 4; } (s, used) } }
     }
     /// Can there be an instruction? Whoever jumps to nowhere gets a fault for the address he jumped to.
-    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
+    #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
     #[inline(never)]
     fn page(&mut self, pc: u64) -> bool {
         if pc & 3 != 0 || self.bad(pc) { self.stop = Some(Stop::Fault(pc)); self.pc = pc + 4; return false; }
@@ -165,7 +167,7 @@ impl Cpu {
         true
     }
     /// One instruction, for code that runs by itself but for some of them (native.rs)
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[cfg(all(target_arch = "aarch64", unix))]
     pub(super) fn one(&mut self) {
         let pc = self.pc;
         if !self.page(pc) { return; }
@@ -177,12 +179,12 @@ impl Cpu {
     fn steps(&mut self, n: u32, how: u32) -> u32 {
         let t = table();
         let mut left = n;
-        #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
+        #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
         let mut page = 1;
         while left != 0 {
             left -= 1;
             let pc = self.pc;
-            #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
+            #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
             if pc >> 12 != page || pc & 3 != 0 { if !self.page(pc) { break; } page = pc >> 12; }
             let i = unsafe { *(pc as usize as *const u32) };
             self.pc = pc + 4;
@@ -303,7 +305,7 @@ fn br(c: &mut Cpu, i: u32) {
 /// count the work of threads are for the long way.
 fn clock(c: &mut Cpu) -> bool {
     let (k, p) = (c.x[0], c.x[1]);
-    if p < 4096 || p & 7 != 0 || p >> 47 != 0 { return false; }
+    if p < 4096 || p & 7 != 0 || p >> WIDE != 0 { return false; }
     let ns = match (k, unsafe { (CLOCK, WALL) }) { (1 | 4 | 6 | 7, (Some(f), _)) => f(), (0 | 5, (_, Some(f))) => f(), _ => return false };
     c.st(p, [ns / 1_000_000_000, ns % 1_000_000_000]);
     if c.stop.is_none() { c.x[0] = 0; }

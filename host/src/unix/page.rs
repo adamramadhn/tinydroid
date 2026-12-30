@@ -106,6 +106,8 @@ pub fn missing(_a: usize, _n: usize) -> bool { false }
 pub fn heap_end() -> usize { unsafe { sbrk(0) as usize } }
 /// Where the program's heap starts, if everything that cold.rs needs is there.
 pub fn prepare() -> Option<usize> {
+    // ARM: native code runs with its own stack in the real stack pointer, and faults are handled on a small stack. Nothing is packed, as on a Mac
+    if cfg!(target_arch = "aarch64") { return None; }
     unsafe {
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
         let lo = maps.lines().find(|l| l.ends_with("[heap]")).and_then(|l| usize::from_str_radix(l.split('-').next()?, 16).ok())?;
@@ -130,6 +132,8 @@ pub fn prepare() -> Option<usize> {
 /// Address space for memory without contents (ghost.rs in the core)
 pub fn space() {
     blocks();
+    // (memory without contents would lock single pages: see `prepare`)
+    if cfg!(target_arch = "aarch64") { return; }
     const LEN: usize = 1 << 30;
     let p = unsafe { libc::mmap(std::ptr::null_mut(), LEN, 0, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) };
     if p == libc::MAP_FAILED { return; }
@@ -145,7 +149,7 @@ pub fn ghosts() -> (usize, usize) { let l = GHOST.load(Ordering::Relaxed); (l, T
 fn blocks() {
     const LEN: usize = 1 << 30;
     const SPAN: usize = 64 << 10;
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), LEN + SPAN, 0, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) };
+    let p = unsafe { libc::mmap((if cfg!(target_arch = "aarch64") { 24usize << 30 } else { 0 }) as *mut _, LEN + SPAN, 0, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) };
     if p == libc::MAP_FAILED { return; }
     let lo = (p as usize).next_multiple_of(SPAN);
     BLOCKS.store(lo, Ordering::Relaxed);
@@ -157,6 +161,13 @@ static BLOCKS_END: AtomicUsize = AtomicUsize::new(0);
 pub fn block_pages() -> (usize, usize) { let l = BLOCKS.load(Ordering::Relaxed); (l, BLOCKS_END.load(Ordering::Relaxed).saturating_sub(l) / PAGE) }
 /// Hear about faults from now on.
 pub fn catch() {
+    #[cfg(target_arch = "aarch64")]
+    return super::code::catch();
+    #[cfg(not(target_arch = "aarch64"))]
+    catch_();
+}
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn catch_() {
     static ONCE: AtomicBool = AtomicBool::new(false);
     if ONCE.swap(true, Ordering::Relaxed) { return; }
     unsafe {

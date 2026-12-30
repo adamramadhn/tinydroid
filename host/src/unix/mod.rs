@@ -1,6 +1,9 @@
 //! What the host needs from Linux.
-#[cfg(target_arch = "x86_64")]
 pub mod browser;
+#[cfg(target_arch = "x86_64")]
+pub mod code;
+#[cfg(target_arch = "aarch64")]
+#[path = "arm.rs"]
 pub mod code;
 pub mod fs;
 pub mod gl;

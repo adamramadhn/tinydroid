@@ -44,6 +44,8 @@ fn up(n: usize) -> usize { (n + 4095) & !4095 }
 
 // ---- one place for all mappings of the guest, so that cold.rs can keep a table of their pages ----
 const ARENA: usize = 1 << 30;
+/// Where it should be if there is room. On ARM64 Linux hands out addresses of 48 bits; phones have 39, and some programs put other things into the rest
+const LOW: usize = if cfg!(all(target_arch = "aarch64", target_os = "linux")) { 16 << 30 } else { 0 };
 struct Arena { lo: usize, top: usize, free: BTreeMap<usize, usize> }
 static PLACE: std::sync::Mutex<Arena> = std::sync::Mutex::new(Arena { lo: 0, top: 0, free: BTreeMap::new() });
 static LO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -51,7 +53,7 @@ static TOP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new
 /// Its address, and how many of its pages have been used
 pub fn arena() -> (usize, usize) {
     use std::sync::atomic::Ordering::Relaxed;
-    if LO.load(Relaxed) == 0 { let p = unsafe { libc::mmap(std::ptr::null_mut(), ARENA, 0, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) }; if p != libc::MAP_FAILED { LO.store(p as usize, Relaxed); TOP.store(p as usize, Relaxed); let mut t = PLACE.lock().unwrap(); t.lo = p as usize; t.top = t.lo; } }
+    if LO.load(Relaxed) == 0 { let p = unsafe { libc::mmap(LOW as *mut _, ARENA, 0, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) }; if p != libc::MAP_FAILED { LO.store(p as usize, Relaxed); TOP.store(p as usize, Relaxed); let mut t = PLACE.lock().unwrap(); t.lo = p as usize; t.top = t.lo; } }
     (LO.load(Relaxed), (TOP.load(Relaxed) - LO.load(Relaxed)) / 4096)
 }
 pub fn inside(a: usize) -> bool { let l = LO.load(std::sync::atomic::Ordering::Relaxed); l != 0 && a >= l && a - l < ARENA }

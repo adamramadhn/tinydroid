@@ -316,7 +316,7 @@ fn main() {
     if noadb { o.adb = None; }
     #[cfg(target_arch = "x86_64")]
     if jit { tinydroid_core::a64::jit::offer(os::translate); tinydroid_core::dj::offer(os::java_code); }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_arch = "aarch64", unix))]
     if jit { tinydroid_core::a64::jit::offer(os::code::provide); tinydroid_core::dj::offer(os::code::java); }
     let _ = jit;
     #[cfg(windows)]
