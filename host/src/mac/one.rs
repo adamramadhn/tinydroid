@@ -65,7 +65,7 @@ pub fn look() -> bool {
 }
 /// Has somebody the lock? (Not for the device itself)
 fn busy() -> bool { let s = open(); if s < 0 { return false; } let b = lock(s) == libc::EAGAIN; sock::close(s); b }
-/// Has this process the node open?
+/// Has this process the node open? (The number of a device has a sign in one list of the system and none in the other, and that of /dev can be so large that it matters)
 fn has(p: i32) -> bool {
     const VNODE: u32 = 1;
     #[repr(C)]
@@ -77,7 +77,7 @@ fn has(p: i32) -> bool {
         let n = libc::proc_pidinfo(p, libc::PROC_PIDLISTFDS, 0, l.as_mut_ptr() as *mut _, (l.capacity() * one) as i32);
         if n <= 0 { return false; }
         l.set_len(n as usize / one);
-        l.iter().filter(|f| f.proc_fdtype == VNODE).any(|f| { let mut i: Info = std::mem::zeroed(); let n = std::mem::size_of::<Info>() as i32; libc::proc_pidfdinfo(p, f.proc_fd, 1, &mut i as *mut _ as *mut _, n) == n && (i.node.vi_stat.vst_dev as u64, i.node.vi_stat.vst_ino) == here })
+        l.iter().filter(|f| f.proc_fdtype == VNODE).any(|f| { let mut i: Info = std::mem::zeroed(); let n = std::mem::size_of::<Info>() as i32; libc::proc_pidfdinfo(p, f.proc_fd, 1, &mut i as *mut _ as *mut _, n) == n && (i.node.vi_stat.vst_dev as i32 as u64, i.node.vi_stat.vst_ino) == here })
     }
 }
 /// The file of the program that runs there
