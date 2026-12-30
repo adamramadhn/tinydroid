@@ -4,9 +4,12 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-free%20for%20personal%20use-2747FF" alt="License: free for personal use"></a>
-  <img src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20Linux%20%C2%B7%20browser-2747FF" alt="Runs on Windows, Linux and in the browser">
+  <img src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20browser-2747FF" alt="Runs on Windows, Linux, macOS and in the browser">
   <img src="https://img.shields.io/badge/Android-11%20(API%2030)-2747FF" alt="Android 11, API 30">
 </p>
+
+> [!NOTE]
+> This is a fork of [zhinea/tinydroid](https://github.com/zhinea/tinydroid) that adds macOS on Apple silicon. The packages for Windows and Linux come from there and do not contain the changes of this fork.
 
 > [!WARNING]
 > Tinydroid is not affiliated with any token, coin or crypto community. If anyone uses the name Tinydroid for one, it is not us. That includes the token on Solana.
@@ -39,9 +42,22 @@ Tinydroid is free for personal use. Business use needs a [paid license](#license
 
     ./tinydroid --serve 8080 --net
 
-and open http://localhost:8080.
+and open http://localhost:8080. It opens no window of its own, so a server without a desktop will do. The page and `adb` only answer on the computer itself; from another one, go through SSH:
 
-**macOS** (Apple silicon): [build it](docs/building.md#macos), then start it as on Linux. Native code of apps runs directly on the processor there.
+    ssh -L 8080:localhost:8080 user@server
+
+`--script "wait 5000; shot a.png"` runs an app without any screen. In a container it also needs `docker run -v /dev/full:/dev/full ...`.
+
+**macOS** (Apple silicon, tried on an M2 with macOS 27): there is no package yet, so build it. With [Rust](https://rustup.rs), [Homebrew](https://brew.sh) and Xcode's command line tools:
+
+    git clone https://github.com/adamramadhn/tinydroid.git && cd tinydroid
+    brew install openjdk@17 e2fsprogs ca-certificates
+    tools/dev/setup.sh
+    tools/dev/java.sh
+    cargo build --profile quick -p tinydroid
+    target/quick/tinydroid --serve 8080 --net
+
+and open http://localhost:8080. Native code of apps runs directly on the processor there. Intel Macs are not supported. [What is different on a Mac](docs/building.md#macos)
 
 **Browser**: the same runtime as WebAssembly, slower, without a JIT. See [building.md](docs/building.md).
 
@@ -53,7 +69,7 @@ Once a day the packages report how well Tinydroid ran, which apps crashed, and w
     adb install app-debug.apk
     adb logcat
 
-Android Studio, Gradle, Flutter and React Native find the device like any other. On Linux, start it with `--adb` for that. `logcat`, `am instrument`, `run-as`, `forward` and `reverse` work, and your app reaches the computer as `10.0.2.2`, as in the official emulator. Only a debugger (JDWP) is missing so far. [More about adb](docs/usage.md#developing-with-adb)
+Android Studio, Gradle, Flutter and React Native find the device like any other. On Linux and macOS, start it with `--adb` for that. `logcat`, `am instrument`, `run-as`, `forward` and `reverse` work, and your app reaches the computer as `10.0.2.2`, as in the official emulator. Only a debugger (JDWP) is missing so far. [More about adb](docs/usage.md#developing-with-adb)
 
 ## How it fits into 50 MB
 
@@ -62,7 +78,7 @@ Emulators run a whole phone: a kernel, its drivers, some hundred processes. Tiny
 - **One process.** The framework of AOSP 11 runs on an own virtual machine for DEX code with a JIT, next to the app.
 - **ARM64 libraries** are translated to x86-64 while they run; on a Mac with Apple silicon they run as they are. There is no guest kernel: their system calls are answered by Tinydroid.
 - **System services**, windows, text, OpenGL ES and video decoders are written anew in Rust and Java, and take memory only when an app uses them.
-- **Memory that nobody touches** is packed after a moment and unpacked when it is needed again.
+- **Memory that nobody touches** is packed after a moment and unpacked when it is needed again. On a Mac, macOS does that by itself.
 
 The details are in [an architecture document](docs/architecture.md).
 
