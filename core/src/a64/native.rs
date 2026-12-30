@@ -6,7 +6,8 @@
 //! left to the interpreter, one instruction at a time: `STEP`.
 //!
 //! Loops look at a page before they go around once more (`POLL`). When a slice is over somebody locks it, and the fault says where the guest was.
-//! The memory for the code is there twice, once to write and once to execute, as in jit/mod.rs. Only one thread runs guest code at a time (onehand.rs).
+//! The memory for the code is there twice, once to write and once to execute, as in jit/mod.rs. Only one thread runs guest code at a time: of hands.rs there are
+//! the helpers for long natives, but no second hand (`many`).
 use super::cpu::*;
 use super::trap;
 use std::collections::HashMap;
@@ -230,6 +231,19 @@ pub fn provide(s: Space) {
 }
 /// Something of the guest between these addresses is another thing from now on, or gone.
 pub fn invalidate(a: u64, n: u64) { if let Some(j) = jit() { j.forget(a, n); } }
+
+// ---- threads of this computer (crate::hands) ----
+/// So many have a number: the first one, and the helpers, which have the last ones and never run code of the guest
+pub const HANDS: usize = 10;
+thread_local! { static ME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[inline(always)]
+pub fn me() -> usize { ME.with(|m| m.get()) }
+pub fn i_am(k: usize) { ME.with(|m| m.set(k)); }
+/// Does more than one run code of the guest? Never: what is in here belongs to the first.
+#[inline(always)]
+pub const fn many() -> bool { false }
+pub fn crowd(_: bool) {}
+pub fn waits_for(_: usize) -> u32 { 0 }
 
 // ---- when a slice is over ----
 static RUNS: AtomicU32 = AtomicU32::new(0);

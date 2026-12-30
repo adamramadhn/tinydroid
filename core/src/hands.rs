@@ -281,7 +281,8 @@ const SHORT: u64 = 20_000;
 const LATELY: u64 = 50_000_000;
 /// So many hands from now on, with the first. To be called by it, between two steps.
 fn start(vm: &mut Vm, n: usize) {
-    if many() || !jit::on() || vm.trace != 0 { return; }
+    // code that runs as it is, on a Mac, has only one hand so far (a64/native.rs)
+    if cfg!(target_arch = "aarch64") || many() || !jit::on() || vm.trace != 0 { return; }
     vm.host.crowd(true);
     crate::ghost::crowd(true);
     DEVICE.store(vm, SeqCst);

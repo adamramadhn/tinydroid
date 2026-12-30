@@ -14,11 +14,11 @@ pub struct Regs { pub gp: [u64; 16], pub ip: u64, pub flags: u64, pub xmm: *cons
 /// The same on a Mac: only what `fault` changes
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub struct Regs { pub x0: u64, pub sp: u64, pub pc: u64 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "macos")))]
 use super::jit::{me, HANDS};
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "macos"))))]
 const HANDS: usize = 1;
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "macos"))))]
 fn me() -> usize { 0 }
 /// A place of its own for each thread that runs native code: its number as a hand. Tests run side by side, each one with a first hand of its own.
 #[cfg(not(test))]

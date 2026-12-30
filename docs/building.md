@@ -80,7 +80,7 @@ On a Mac with Apple silicon (tried on an M2 with macOS 27). Intel Macs are not s
 The part for macOS is `host/src/mac/`; the files and the browser page are those of `host/src/unix/`. What is different from Linux on x86-64:
 
 - **Everything is ARM64.** Native code of apps is not translated: it runs as it is, copied (`a64/native.rs`). Java and shaders become ARM64 code, and loops written for SSE and AVX2 use NEON (see [architecture.md](architecture.md#arm64-computers)).
-- **One core for native code.** The other hands (`hands.rs`) only exist on x86-64. Helper threads for drawing are there.
+- **One core for native code.** The other hands (`hands.rs`) only exist on x86-64. Helper threads for drawing, for long native methods and for files that are slow to open are there.
 - **No kept code.** Translated Java is made anew at every start: macOS does not execute pages of a file that nobody has signed. Which methods are worth it is remembered.
 - **No packer.** `cold.rs` packs single pages of 4 KiB, and a Mac has pages of 16 KiB. macOS compresses memory by itself.
 - **It starts twice**, as the same process, to set `MallocSpaceEfficient=1`: otherwise the allocator of macOS keeps what was given back. `MallocSpaceEfficient=0` in the environment prevents that.
