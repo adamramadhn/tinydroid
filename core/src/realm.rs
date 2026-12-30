@@ -59,6 +59,7 @@ fn begin(vm: &mut Vm, name: String) -> u16 {
     vm.realms.all.push(Realm { pid: vm.t().id, name, ..Default::default() });
     let n = vm.realms.all.len() as u16 - 1;
     vm.t().realm = n;
+    crate::a64::proc::number(vm, vm.t().id);
     vm.enter(n);
     vm.ext.files.realm = n;
     n

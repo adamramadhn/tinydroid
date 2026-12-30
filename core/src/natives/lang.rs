@@ -288,6 +288,7 @@ pub fn start_thread(vm: &mut Vm, peer: Ref) -> u32 {
     t.peer = peer;
     t.realm = if crate::realm::common(&n) { 0 } else { vm.t().realm };
     t.nice = nice(vm.heap.r32(peer, vm.k.th_prio) as i32);
+    crate::a64::proc::number(vm, id);
     vm.heap.w64(peer, vm.k.th_peer, id as u64);
     let run = vm.method(vm.k.thread, "run", "()V");
     let run = vm.select(vm.heap.class_of(peer), run);

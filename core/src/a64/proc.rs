@@ -384,6 +384,13 @@ pub fn places(vm: &Vm) -> String {
     for d in vm.ext.fw.inside.iter().filter(|d| d.starts_with(&own)) { l += ":"; l += d; }
     l
 }
+/// libc keeps the number of the process with each thread, and gives it to those that this one makes. A thread of Java has the native context of whoever had
+/// its number before, and that one may have been in another realm: Gecko ends the app when a page says that it is somebody else.
+pub fn number(vm: &mut Vm, id: u32) {
+    if vm.realms.all.is_empty() { return; }
+    let pid = vm.realms.all[vm.thread(id).realm as usize].pid;
+    if let Some(c) = vm.proc().ctx.get(&id) { let p = r64(c.cpu.tpidr + 8) + 20; w32(p, r32(p) & 1 << 31 | pid); }
+}
 /// Give the current thread a native context.
 pub fn attach(vm: &mut Vm) -> Result<&'static mut Ctx, Trap> {
     if let Some(c) = vm.ctx() { return Ok(c); }
@@ -431,8 +438,7 @@ fn born(vm: &mut Vm, by: u32, id: u32) -> Result<&'static mut Ctx, Trap> {
         };
     }
     let c = vm.ctx();
-    // (libc keeps the number of the process with each thread, and gives it to those that this one makes)
-    if let (true, Some(c)) = (vm.t().realm != 0, &c) { let p = r64(c.cpu.tpidr + 8) + 20; w32(p, r32(p) & 1 << 31 | vm.pid()); }
+    number(vm, id);
     vm.cur = cur;
     r.map(|_| c.unwrap())
 }
