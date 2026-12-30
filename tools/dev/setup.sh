@@ -20,7 +20,7 @@ get platform-tools-latest-${OS/macosx/darwin}.zip platform-tools
 # the image: of the disk in that package only what apps need
 { [ -d "$SYS/system" ] && python3 "$R/tools/mkimage.py" --world "$SYS" 2> /dev/null; } || {
     I=arm64-v8a-30_r02.zip; echo "$I"; [ -f $I ] || { curl -fL --retry 3 -o t.zip "$G/sys-img/aosp_atd/$I"; mv t.zip $I; }
-    echo "7aedf542eebcdb865ed2a03682abeb9518171556  $I" | shasum -c -; rm -rf sysroot "$SYS.new"; python3 "$R/tools/dev/sysroot.py" $I sysroot
+    echo "7aedf542eebcdb865ed2a03682abeb9518171556  $I" | if command -v sha1sum > /dev/null; then sha1sum -c --quiet; else shasum -c -; fi; rm -rf sysroot "$SYS.new"; python3 "$R/tools/dev/sysroot.py" $I sysroot
     if [ -d "$SYS/system" ]; then python3 "$R/tools/mkimage.py" --world "$SYS" sysroot
     else python3 "$R/tools/mkimage.py" sysroot "$SYS.new" --d8 android-15/lib/d8.jar; mv "$SYS.new" "$SYS"; fi
     rm -rf sysroot $I
