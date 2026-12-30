@@ -82,6 +82,7 @@ Android Studio, Gradle, Flutter and React Native find the device as soon as `adb
 | Files | `push`, `pull`, `run-as` for debuggable apps |
 | Packages | `install`, `install-multiple`, `uninstall`, `pm`, `cmd package` |
 | Tests | `am instrument`, if the test is signed with the same key as the app |
+| Maestro | `maestro --udid localhost:5555 test flow.yaml`, for debuggable apps ([more](#maestro)) |
 | Input and views | `input`, `monkey`, `uiautomator dump`, `UiAutomation`, for debuggable apps |
 | Ports | `forward` and `reverse`. As in the official emulator, an app reaches the computer as `10.0.2.2`, and a name server that runs on the computer itself as `10.0.2.3` |
 | Looking | `logcat`, `dumpsys`, `screencap`, `settings`, `wm`, `top`, and about a hundred Unix commands |
@@ -93,6 +94,15 @@ There is no debugger (JDWP) yet: "Run" in Android Studio works, "Debug" does not
 The port is open to this computer only, and it does not ask for a key. The shell is that of a phone from the shop: it has no root and sees no data of apps that are not debuggable.
 
 `tinydroid --console` opens the same shell without adb. `help` lists what Tinydroid adds to it.
+
+### Maestro
+
+[Maestro](https://maestro.dev) installs its two APKs by itself and drives your app from the computer. Connect adb first, then name the device:
+
+    adb connect localhost:5555
+    maestro --udid localhost:5555 test flow.yaml
+
+Its server goes on while a flow opens one app after another, although Tinydroid begins a new process for each. The same is true for any test that listens at a TCP port for its orders. The [rule about automation](#what-tinydroid-does-not-do-and-why) holds here too: a flow that opens a released app fails, and the reason is in `logcat`.
 
 ## Options
 

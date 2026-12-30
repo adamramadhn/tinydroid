@@ -252,7 +252,7 @@ impl Conn {
                 let s = format!("device::ro.product.name={};ro.product.model={};ro.product.device={};features={FEATURES}", p("ro.product.name"), p("ro.product.model"), p("ro.product.device"));
                 self.send(CNXN, VERSION, MAX as u32, s.as_bytes());
             }
-            OPEN if self.cx.leaving() => self.later.push((a, body)),
+            OPEN if self.cx.leaving() || due(m, &body) => self.later.push((a, body)),
             OPEN => {
                 let name = String::from_utf8_lossy(&body).trim_end_matches('\0').to_string();
                 let (rx, tx): (Rc<Pipe>, Rc<Pipe>) = Default::default();
@@ -341,7 +341,8 @@ impl Conn {
             if !self.hungry() { break; }
         }
         m.vm.ext.files.watch.shell.set(false);
-        let at = cx.0.wake.get();
+        let mut at = cx.0.wake.get();
+        if !self.later.is_empty() && !cx.leaving() { at = at.min(m.vm.host.now() + 10_000_000); }
         (if cx.0.moved.get() { 0 } else if at == u64::MAX { at } else { at.saturating_sub(m.vm.host.now()) }, any)
     }
     /// This process is about to be replaced: whoever waits for nothing in particular is to come to an end.
@@ -419,6 +420,8 @@ fn service(cx: &Cx, name: &str, rx: Rc<Pipe>, tx: Rc<Pipe>) -> Option<Job> {
         _ => None,
     }
 }
+/// Is this for tests that are about to begin again beside this app (robot::Guest)? To whoever asks them something it is as if they took a little longer to answer.
+fn due(m: &Machine, name: &[u8]) -> bool { std::str::from_utf8(name).ok().and_then(|n| n.trim_end_matches('\0').strip_prefix("tcp:")?.parse().ok()).is_some_and(|p| crate::robot::Guest::due(&m.vm, p)) }
 /// A local socket of an app.
 fn door(cx: &Cx, name: &[u8], rx: Rc<Pipe>, tx: Rc<Pipe>) -> Option<Job> {
     let f = &mut cx.vm().ext.files;

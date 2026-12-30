@@ -96,6 +96,11 @@ public abstract class Pm extends IPackageManager.Stub {
         return p;
     }
 
+    /** The same for tests that run beside the app, and for what they came with. */
+    PackageParser.Package beside(Apps.App a) throws Exception { if (a.pkg.equals(app.packageName)) return app; theirs.add(a.pkg); return read(a.file); }
+    /** Packages that are known here because tests beside the app have asked for them: the app hears of them only if it may */
+    private final java.util.Set<String> theirs = java.util.Collections.synchronizedSet(new ArraySet<>());
+
     /** The HTTP client that was part of Android once: old apps have it, others have to ask. */
     static final String HTTP = "org.apache.http.legacy", HTTP_JAR = "/system/framework/" + HTTP + ".jar";
     private static boolean wants(ArrayList<String> l) { return l != null && l.contains(HTTP); }
@@ -129,8 +134,8 @@ public abstract class Pm extends IPackageManager.Stub {
     /** The libraries that it brings, in its archives */
     private String[] made() { if (made == null) { ApplicationInfo a = app.applicationInfo; made = Sys.libs(a.splitSourceDirs == null ? a.sourceDir : a.sourceDir + ":" + String.join(":", a.splitSourceDirs)); } return made; }
     private boolean has(String lib) { for (String n : made()) if (n.equals(lib)) return true; return false; }
-    /** Others see it if they are stores and the like, which ask for that, or so old that nobody had to ask. */
-    boolean sees() { return app != null && (app.applicationInfo.targetSdkVersion < 30 || app.requestedPermissions.contains("android.permission.QUERY_ALL_PACKAGES") || home()); }
+    /** Others see it if they are stores and the like, which ask for that, or so old that nobody had to ask. Tests beside the app ask for themselves. */
+    boolean sees() { PackageParser.Package a = Probe.asks() ? Probe.now.whose : app; return a != null && (a.applicationInfo.targetSdkVersion < 30 || a.requestedPermissions.contains("android.permission.QUERY_ALL_PACKAGES") || home()); }
     /** Something happened to this app. */
     void changed(String n) { if (app == null || !n.equals(app.packageName)) pkgs.remove(n); }
     /** Where the files of another app lie: on a phone none of these is missing, and apps that list what is installed make a File of each */
@@ -142,7 +147,8 @@ public abstract class Pm extends IPackageManager.Stub {
     }
     PackageParser.Package pkg(String n) {
         PackageParser.Package p = pkgs.get(n);
-        if (p == null && n != null && !"android".equals(n) && sees()) { Apps.App a = Apps.find(n); if (a != null) try { p = new PackageParser().parsePackage(new File(a.file), 0); sign(p, a.file); p.applicationInfo.flags |= ApplicationInfo.FLAG_INSTALLED | (a.system ? ApplicationInfo.FLAG_SYSTEM : 0); if (p.applicationInfo.processName == null) p.applicationInfo.processName = n; p.applicationInfo.uid = UID + 1; p.applicationInfo.splitSourceDirs = p.applicationInfo.splitPublicSourceDirs = p.splitCodePaths; place(p.applicationInfo, p.baseCodePath); pkgs.put(n, p); } catch (Exception e) { return null; } }
+        if (p != null && theirs.contains(n) && !Probe.asks() && !sees()) return null;
+        if (p == null && n != null && !"android".equals(n) && sees()) { Apps.App a = Apps.find(n); if (a != null) try { p = new PackageParser().parsePackage(new File(a.file), 0); sign(p, a.file); p.applicationInfo.flags |= ApplicationInfo.FLAG_INSTALLED | (a.system ? ApplicationInfo.FLAG_SYSTEM : 0); if (p.applicationInfo.processName == null) p.applicationInfo.processName = n; p.applicationInfo.uid = UID + 1; p.applicationInfo.splitSourceDirs = p.applicationInfo.splitPublicSourceDirs = p.splitCodePaths; place(p.applicationInfo, p.baseCodePath); if (Probe.asks()) theirs.add(n); pkgs.put(n, p); } catch (Exception e) { return null; } }
         if (p == null && "android".equals(n)) {
             try {
                 p = new PackageParser().parsePackage(new File("/system/framework/framework-res.apk"), 0);

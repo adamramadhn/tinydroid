@@ -44,7 +44,7 @@ final class Realm {
     private boolean ready;
     private ClassLoader loader;
     /** (its main thread knows this only as long as somebody else holds it) */
-    private LoadedApk apk;
+    private LoadedApk apk, tests;
     private int hands;
     private final ThreadPoolExecutor pool = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 10, TimeUnit.SECONDS, new SynchronousQueue<>(), this::hand);
 
@@ -68,16 +68,21 @@ final class Realm {
     static Realm of(String name) {
         synchronized (all) {
             if (all.isEmpty()) { Realm a = new Realm(0, Pm.get().app.applicationInfo.processName); a.app = Am.get().app; a.loader = classes(); all.add(a); }
-            Realm r = find(name);
-            if (r != null) return r;
-            next = name;
-            new Thread(() -> run(name), name.substring(name.indexOf(':') + 1)).start();
+            Realm r;
             boolean cut = false;
+            // (one after the other: whoever begins finds its name in `next`)
             while ((r = find(name)) == null && next != null) try { all.wait(); } catch (InterruptedException e) { cut = true; }
+            if (r == null) {
+                next = name;
+                new Thread(() -> run(name), name.substring(name.indexOf(':') + 1)).start();
+                while ((r = find(name)) == null && next != null) try { all.wait(); } catch (InterruptedException e) { cut = true; }
+            }
             if (cut) Thread.currentThread().interrupt();
             return r;
         }
     }
+    /** The one of this name that is there, or null */
+    static Realm there(String name) { synchronized (all) { return find(name); } }
     private static Realm find(String name) { for (Realm r : all) if (r != null && !r.over && r.name.equals(name)) return r; return null; }
     /** The class loader of the app, also while its Application is being made */
     static ClassLoader classes() { return Boot.thread.getPackageInfoNoCheck(Pm.get().app.applicationInfo, Am.compat()).getClassLoader(); }
@@ -95,17 +100,22 @@ final class Realm {
             f.set(null, k.newInstance());
         } catch (ReflectiveOperationException e) { throw new RuntimeException(e); }
         Looper.prepareMainLooper();
-        Thread.setDefaultUncaughtExceptionHandler((t, e) -> { try { Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: " + name + "\n" + Log.getStackTraceString(e)); } finally { Runtime.getRuntime().halt(10); } });
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> { try { Probe p = tests(name); if (p != null) p.last = e.toString(); Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: " + name + "\n" + Log.getStackTraceString(e)); } finally { Runtime.getRuntime().halt(10); } });
         try { Boot.attach(n); } catch (Exception e) { throw new RuntimeException(e); }
         Looper.loop();
     }
+    /** The tests that this one is for, or null: it is for a service of the app */
+    private static Probe tests(String name) { Probe p = Probe.now; return p != null && name.equals(p.process) ? p : null; }
     /** It has said that it is there, and hears what it is there for. */
     static void attached(IApplicationThread t, int n) throws RemoteException {
         String name = next;
         Realm r = new Realm(n, name);
         Pm pm = Pm.get();
-        ApplicationInfo i = pm.getApplicationInfo(pm.app.packageName, 0x400 | 0x80, 0);
+        Probe test = tests(name);
+        if (test != null) test.realm = n;
+        ApplicationInfo i = test != null ? test.target : pm.getApplicationInfo(pm.app.packageName, 0x400 | 0x80, 0);
         r.app = t;
+        if (test != null) both(test, i);
         r.apk = ActivityThread.currentActivityThread().getPackageInfoNoCheck(i, Am.compat());
         // classes of its own: the platform would give it those that are there
         try {
@@ -115,7 +125,7 @@ final class Realm {
             synchronized (m) {
                 ArrayMap<String, ClassLoader> was = new ArrayMap<>(m);
                 m.clear();
-                try { r.loader = r.apk.getClassLoader(); } finally { m.clear(); m.putAll(was); }
+                try { r.loader = r.apk.getClassLoader(); if (test != null) (r.tests = ActivityThread.currentActivityThread().getPackageInfoNoCheck(pm.getApplicationInfo(test.name.getPackageName(), 0, 0), Am.compat())).getClassLoader(); } finally { m.clear(); m.putAll(was); }
             }
         } catch (ReflectiveOperationException e) { throw new RuntimeException(e); }
         own(n, r.loader);
@@ -126,21 +136,37 @@ final class Realm {
                 Locale l = Locale.getDefault(), show = Locale.getDefault(Locale.Category.DISPLAY), form = Locale.getDefault(Locale.Category.FORMAT);
                 TimeZone zone = TimeZone.getDefault();
                 StrictMode.VmPolicy strict = StrictMode.getVmPolicy();
+                // (what follows is another one for tests, which have an app of their own)
+                String temp = System.getProperty("java.io.tmpdir");
+                android.security.net.config.ApplicationConfig net = android.security.net.config.ApplicationConfig.getDefaultInstance();
+                libcore.net.NetworkSecurityPolicy rules = libcore.net.NetworkSecurityPolicy.getInstance();
                 long since = android.os.Process.getStartElapsedRealtime(), up = android.os.Process.getStartUptimeMillis();
                 back = () -> {
                     Locale.setDefault(l); Locale.setDefault(Locale.Category.DISPLAY, show); Locale.setDefault(Locale.Category.FORMAT, form);
                     TimeZone.setDefault(zone);
                     StrictMode.setVmPolicy(strict);
                     android.os.Process.setStartTimes(since, up);
+                    if (temp != null) System.setProperty("java.io.tmpdir", temp);
+                    android.security.net.config.ApplicationConfig.setDefaultInstance(net);
+                    libcore.net.NetworkSecurityPolicy.setInstance(rules);
+                    dalvik.system.VMRuntime.setProcessPackageName(pm.app.packageName); dalvik.system.VMRuntime.setProcessDataDirectory(pm.app.applicationInfo.dataDir);
                 };
             }
         }
         Bundle core = new Bundle();
         core.putString("time_12_24", Boot.hours());
-        t.bindApplication(name, i, ProviderInfoList.fromList(new ArrayList<>()), null, null, null, null, null, 0, false, false, false, false, new Configuration(Boot.config()), null, null, core, "unknown", null, null, new long[0]);
+        t.bindApplication(name, i, ProviderInfoList.fromList(new ArrayList<>()), test == null ? null : test.name, null, test == null ? null : test.args, test, test == null ? null : Sys.implement(Probe.Hand.class), 0, false, false, false, false, new Configuration(Boot.config()), null, null, core, "unknown", null, null, new long[0]);
         new Handler().post(() -> { Providers.endThreadProviderList(null); r.ready(); });
         Log.i("tinydroid", "process " + name + " (" + r.pid + ") begins");
-        synchronized (all) { while (all.size() <= n) all.add(null); all.set(n, r); all.notifyAll(); }
+        synchronized (all) { while (all.size() <= n) all.add(null); all.set(n, r); next = null; all.notifyAll(); }
+    }
+    /** Tests and what they came with have their classes together. The platform knows that from the names of both, which it writes down only later. */
+    private static void both(Probe test, ApplicationInfo on) {
+        ApplicationInfo in = Pm.get().getApplicationInfo(test.name.getPackageName(), 0, 0);
+        ActivityThread t = ActivityThread.currentActivityThread();
+        Object[] v = { "mInstrumentationPackageName", in.packageName, "mInstrumentationAppDir", in.sourceDir, "mInstrumentationSplitAppDirs", in.splitSourceDirs, "mInstrumentationLibDir", in.nativeLibraryDir,
+            "mInstrumentedAppDir", on.sourceDir, "mInstrumentedSplitAppDirs", on.splitSourceDirs, "mInstrumentedLibDir", on.nativeLibraryDir };
+        try { for (int k = 0; k < v.length; k += 2) { java.lang.reflect.Field f = ActivityThread.class.getDeclaredField((String) v[k]); f.setAccessible(true); f.set(t, v[k + 1]); } } catch (ReflectiveOperationException e) { throw new RuntimeException(e); }
     }
     /** It has set what whoever begins sets for all. The app may have set that in another way: it gets it back when nobody else is about to do so. */
     private void ready() { synchronized (all) { if (ready) return; ready = true; if (--busy == 0) { back.run(); back = null; } } }
@@ -156,7 +182,8 @@ final class Realm {
         synchronized (far) { for (WeakReference<Far> f : far.values()) { Far x = f.get(); if (x != null && x.at == r) l.add(x); } }
         for (Far x : l) x.mourn();
         Am.get().gone(r);
-        r.app = null; r.apk = null; r.loader = null;
+        Probe.gone(r);
+        r.app = null; r.apk = r.tests = null; r.loader = null;
         clear(n);
     }
     private static void clear(int n) { if (!clean(n)) new Handler(Boot.looper).postDelayed(() -> clear(n), 1000); }

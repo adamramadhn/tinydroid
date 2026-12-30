@@ -69,6 +69,14 @@ public final class Sys {
     static native void thrown(Throwable e);
     /** May a program (a test, a shell) use the app in front? Null, or a line that says why not: core/src/robot.rs */
     static native String robot();
+    /** The same about another app, before it opens: its name and its APK */
+    static native String robots(String pkg, String apk);
+    /** Does the app listen at a port of the internet? */
+    static native boolean serves();
+    /** Tests that ran beside the app before this one and go on beside this one (what `am instrument` has asked for), or null: core/src/robot.rs */
+    static native String guest();
+    /** These tests are to go on beside the next app, as long as they listen at some port; null: none. */
+    static native void stays(String uri);
     /** Media.stirred is to be called a moment after something has changed in the shared storage. */
     static native void eager(boolean on);
     /** What has changed in the shared storage since the last question, a letter and the path for each: a the package that made what follows, c made

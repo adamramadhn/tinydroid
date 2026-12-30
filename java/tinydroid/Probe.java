@@ -27,6 +27,14 @@ final class Probe extends IInstrumentationWatcher.Stub {
     private String form;
     private boolean over;
     private OutputStream out;
+    /** The process of its own in which the tests run beside an app that they are not about, or null: they run in the app */
+    String process;
+    /** The app that they are about, for that process */
+    ApplicationInfo target;
+    PackageParser.Package whose;
+    int realm;
+    /** Is it such a process that asks now? */
+    static boolean asks() { Probe p = now; return p != null && p.realm != 0 && p.realm == Realm.now(); }
 
     /** Is this what the app was started for? */
     static Probe asked(String uri) {
@@ -48,7 +56,7 @@ final class Probe extends IInstrumentationWatcher.Stub {
         int n = b.length;
         byte[] a = Arrays.copyOf(new byte[] { (byte) n, (byte) (n >> 8), (byte) (n >> 16), (byte) (n >> 24) }, 4 + n);
         System.arraycopy(b, 0, a, 4, n);
-        try { if (out == null) out = new FileOutputStream(SAID); out.write(a); out.flush(); } catch (IOException e) { Log.w("tinydroid", "instrument", e); }
+        try { if (out == null) out = new FileOutputStream(SAID, process != null); out.write(a); out.flush(); } catch (IOException e) { Log.w("tinydroid", "instrument", e); }
     }
     // ---- instrumentation_data.proto of Android: Session has test_status = 1 and session_status = 2; both of these have result_code = 3 and results = 4, and the latter
     // status_code = 1 (finished, aborted) and error_text = 2 ----
@@ -102,12 +110,81 @@ final class Probe extends IInstrumentationWatcher.Stub {
     /** The app has died before its tests were done. */
     static void crashed(String why) {
         Probe p = now;
-        if (p == null || p.over) return;
+        // (tests beside the app do not end with it: they go on beside the home screen)
+        if (p == null || p.process != null) return;
+        p.fell(why);
+    }
+    /** The process of the tests has ended before they were done. */
+    private void fell(String why) {
+        if (over) return;
         Bundle b = new Bundle();
         b.putString("shortMsg", "Process crashed."); b.putString("longMsg", why);
-        p.tell("RESULT", 0, b, ""); p.end();
+        tell("RESULT", 0, b, ""); end();
     }
-    private void end() { say(new byte[0]); over = true; try { out.close(); } catch (IOException e) { } }
+    private void end() { Sys.stays(null); say(new byte[0]); over = true; try { out.close(); } catch (IOException e) { } }
+
+    // ---- tests that work through other apps ----
+    /**
+     * Some tests are a server: somebody at the other end of adb tells them what to do (Maestro, for one), and that is about any app and not about the one that they came with. On a phone
+     * they have a process for themselves and go on when an app opens. Here the app that opens takes the place of this process, so they begin again beside it, in a realm. Such
+     * a server has nothing to lose by that. Other tests would do again what they have done, so they stay, and nothing else opens.
+     */
+    boolean serves() { return process != null || !over && Sys.serves(); }
+    /** Tests that open an app want to use it. If they may not, they hear so before it takes their place, and can go on with another one. */
+    static void opens(Apps.App a) {
+        Probe p = now;
+        String no = asks() || p != null && p.process == null && p.serves() ? Sys.robots(a.pkg, Bundles.base(a.file)) : null;
+        if (no != null) { Log.w("tinydroid", no); throw new SecurityException(no); }
+    }
+    /** The app has begun: those that ran beside the one before do, too. */
+    static void beside() {
+        String uri = Sys.guest();
+        Probe p = uri == null ? null : asked(uri);
+        if (p == null) return;
+        p.process = "";
+        new Handler(Boot.looper).post(() -> new Thread(p::enter, "instrument").start());
+    }
+    private void enter() {
+        String why = null;
+        try {
+            // whoever is beside an app could look into it: that is for apps under development only
+            why = Sys.robot();
+            Apps.App in = name == null ? null : Apps.find(name.getPackageName());
+            PackageParser.Package t = in == null ? null : Pm.get().beside(in);
+            Apps.App on = null;
+            if (t != null) for (PackageParser.Instrumentation x : t.instrumentation) if (x.info.name.equals(name.getClassName())) on = Apps.find(x.info.targetPackage);
+            if (why == null && (on == null || !on.pkg.equals(in.pkg) && Apps.other(in.file, on))) why = name + " is not there any more";
+            if (why == null) {
+                PackageParser.Package app = Pm.get().app, o = Pm.get().beside(on);
+                whose = o;
+                target = new ApplicationInfo(PackageParser.generateApplicationInfo(o, 0x400 | 0x80, Pm.get().st, 0));
+                // some rules of the platform are the same for all who are in the process, and it is the app that has a say in them
+                target.targetSdkVersion = app.applicationInfo.targetSdkVersion;
+                target.flags |= ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC;
+                process = target.processName.equals(app.applicationInfo.processName) ? target.processName + ":instrument" : target.processName;
+                if (Realm.of(process) == null) why = "Process crashed.";
+            }
+        } catch (Exception e) { Log.e("tinydroid", "instrument", e); why = e.toString(); }
+        if (why == null) return;
+        Log.w("tinydroid", "the tests of " + name + " end here: " + why);
+        fell(why);
+        leave();
+    }
+    /** There are none any more. */
+    private void leave() { if (now == this) now = null; }
+    /** This app is stopped, or it is no more: tests of it end, too. */
+    static void stop(String pkg) {
+        Probe p = now;
+        if (p == null || p.name == null || !pkg.equals(p.name.getPackageName()) && (p.target == null || !pkg.equals(p.target.packageName))) return;
+        if (p.process == null) { Sys.stays(null); return; }
+        Realm r = Realm.there(p.process);
+        p.fell("stopped");
+        if (r != null) android.os.Process.killProcess(r.pid); else p.leave();
+    }
+    /** A process has ended. */
+    static void gone(Realm r) { Probe p = now; if (p == null || !r.name.equals(p.process)) return; Access.get().alone(); p.fell(p.last == null ? "" : p.last); p.leave(); }
+    /** What nobody has caught in it */
+    String last;
 
     /** Tests, and the shell, are programs: they use an app only if it is under development. */
     static void robot() { String no = Sys.robot(); if (no != null) throw new SecurityException(no); }

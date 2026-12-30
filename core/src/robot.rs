@@ -20,6 +20,24 @@ pub fn refused(vm: &Vm) -> Option<String> {
     let f = &vm.ext.fw;
     if f.robot { None } else if f.pkg.is_empty() { Some("the device is still starting".into()) } else { Some(why(&f.pkg)) }
 }
+/// Tests that wait for orders from outside, as the server of Maestro does, outlive the process of an app: they begin again beside the next one. `uri`: what
+/// `am instrument` has asked for; `ports`: where they listened, and until `until` (ns) whoever connects there waits for them.
+pub struct Guest { pub uri: String, pub ports: Vec<u16>, pub until: u64 }
+/// How long they may take to listen again
+const BEGIN: u64 = 20_000_000_000;
+impl Guest {
+    /// What the next process has to know; None: they do not listen, so nobody outside would miss them, and to begin again would only do twice what was done.
+    pub fn pass(vm: &Vm) -> Option<String> {
+        let g = vm.ext.fw.guest.as_ref()?;
+        let mut p = vm.ext.files.serves();
+        // (they had no time to begin)
+        if p.is_empty() && vm.host.now() < g.until { p = g.ports.clone(); }
+        if p.is_empty() { None } else { Some(format!("{} {}", p.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), g.uri)) }
+    }
+    pub fn arrive(vm: &mut Vm, s: &str) { if let Some((p, uri)) = s.split_once(' ') { let until = vm.host.now() + BEGIN; vm.ext.fw.guest = Some(Guest { uri: uri.into(), ports: p.split(',').filter_map(|x| x.parse().ok()).collect(), until }); } }
+    /// Is this a port at which they will listen, and do not yet?
+    pub fn due(vm: &Vm, port: u16) -> bool { vm.ext.fw.guest.as_ref().is_some_and(|g| g.ports.contains(&port) && vm.host.now() < g.until) && !vm.ext.files.answers(port) }
+}
 /// The hands of a program: whoever has them was asked.
 pub struct Robot<'a>(&'a mut Machine);
 impl Machine { pub fn robot(&mut self) -> Result<Robot<'_>, String> { match refused(&self.vm) { None => Ok(Robot(self)), Some(e) => Err(e) } } }

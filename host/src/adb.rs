@@ -4,10 +4,13 @@ use crate::os::sock::{self, Sock};
 use crate::serve::{back, raw};
 use tinydroid_core::adb::{Conn, Side};
 use tinydroid_core::machine::Machine;
+use tinydroid_core::robot::Guest;
 use std::net::*;
 
 pub struct Adb { l: TcpListener, c: Vec<(TcpStream, Conn)>, buf: Vec<u8> }
 fn quick(s: &TcpStream) { let _ = s.set_nonblocking(true); let _ = s.set_nodelay(true); sock::alone(raw(s)); }
+/// Tests that go on beside the next app: tinydroid_core::robot::Guest
+const GUEST: &str = "TINYDROID_GUEST";
 impl Adb {
     pub fn new(port: u16, m: &mut Machine) -> Result<Adb, String> {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("adb: port {port}: {e}"))?;
@@ -54,6 +57,7 @@ impl Adb {
     }
     /// Before the process is replaced: let commands that are done say so, end the others.
     pub fn finish(&mut self, m: &mut Machine) {
+        if let Some(g) = Guest::pass(&m.vm) { std::env::set_var(GUEST, g); }
         let t = std::time::Instant::now();
         for c in &mut self.c { c.1.leave(); }
         while self.c.iter().any(|c| !c.1.idle()) && t.elapsed().as_millis() < 400 {
@@ -71,6 +75,7 @@ impl Adb {
         let _ = l.set_nonblocking(true);
         sock::alone(raw(&l));
         on(m);
+        if let Ok(g) = std::env::var(GUEST) { std::env::remove_var(GUEST); Guest::arrive(&mut m.vm, &g); }
         Some(Adb { l, c: v.filter_map(|x| { let (f, s) = x.split_once(':')?; let f = unsafe { back(f)? }; quick(&f); let mut c = Conn::resume(s)?; c.listen(m); Some((f, c)) }).collect(), buf: vec![] })
     }
 }

@@ -219,7 +219,7 @@ final class Adb {
             case "force-stop": case "kill": case "crash": case "stop-app": {
                 String p = a[a.length - 1];
                 if (a.length < 3) return fail("Error: Argument expected after \"" + c + "\"");
-                if (!c.equals("kill")) Apps.rm(Apps.state(p));
+                if (!c.equals("kill")) { Apps.rm(Apps.state(p)); Probe.stop(p); }
                 if (p.equals(cur) && !Pm.get().home() && !c.equals("kill")) Sys.host("home");
                 return 0;
             }
@@ -268,6 +268,7 @@ final class Adb {
             refused(form, x, x);
             throw new SecurityException(x);
         }
+        Sys.stays(null);
         Probe.SAID.delete();
         Sys.host("open " + on.file + " " + i.setComponent(c).toUri(Intent.URI_INTENT_SCHEME));
         return 0;
@@ -366,6 +367,7 @@ final class Adb {
                 if (x == null) { o.append("Failure [DELETE_FAILED_INTERNAL_ERROR]\n"); return 1; }
                 if (x.system) { o.append("Failure [DELETE_FAILED_INTERNAL_ERROR: part of the system]\n"); return 1; }
                 boolean front = x.pkg.equals(Pm.get().app.packageName);
+                Probe.stop(x.pkg);
                 if (f.contains("-k")) { Apps.rm(new File("/data/app-lib/" + x.pkg)); Apps.forget(x); Apps.rm(new File(x.file)); } else Apps.remove(x);
                 o.append("Success\n");
                 if (front || Pm.get().home()) Sys.host("home");
@@ -374,6 +376,7 @@ final class Adb {
             case "clear": {
                 Apps.App x = find(p);
                 if (x == null) { o.append("Failed\n"); return 1; }
+                Probe.stop(x.pkg);
                 Apps.clear(x);
                 o.append("Success\n");
                 if (x.pkg.equals(Pm.get().app.packageName) && !Pm.get().home()) Sys.host("home");
@@ -455,6 +458,7 @@ final class Adb {
             else if (old != null && p.mVersionCode < old.code && !f.contains("-d")) w = "INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code " + p.mVersionCode + " is older than current " + old.code;
             if (w == null) {
                 boolean front = p.packageName.equals(Pm.get().app.packageName);
+                Probe.stop(p.packageName);
                 if (Apps.place(new File(tmp), p.packageName, null) == null) w = "INSTALL_FAILED_INVALID_APK";
                 else {
                     if (f.contains("-g")) { PackageParser.Package q = p; Pm.grants(p.packageName, g -> { for (String x : q.requestedPermissions) if (Pm.dangerous(x)) g.add(x); }); }

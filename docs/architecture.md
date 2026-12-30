@@ -390,6 +390,7 @@ Tinydroid is for one person at a window and for developing apps. Some limits bel
 
 - One device per computer (`host/src/one.rs`). A second start brings the first one to the front or ends with a message, whichever user, folder or copy of the program it comes from.
 - What a program does to an app (taps, keys, text, a random monkey, reading its views) works only while the app in front is debuggable or belongs to Tinydroid (`core/src/robot.rs`). This holds for adb and for scripts in the same way.
+- Tests that listen at a TCP port take orders from outside (Maestro does this), so they outlive the app in front: they begin again in a `Realm` beside the next app, also in the next process (`Guest` in `core/src/robot.rs`, `java/tinydroid/Probe.java`). A connection that adb opens to such a port meanwhile waits until they listen again. They are not begun beside an app that is not debuggable.
 - Keys that stand for fingers (`core/src/keymap.rs`) do so for the keyboard of whoever sits at the window. One press is one finger, and nothing there repeats or waits. What a program sends does not come through there.
 - No root, and no data of other apps through adb, unless they are debuggable.
 - The device says what it is. It does not take the name of another phone, it does not claim that a store installed an app, and it reports no check as passed that was not made.

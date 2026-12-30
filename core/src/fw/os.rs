@@ -472,6 +472,10 @@ pub fn register(n: &mut Nats) {
     n.n("named", |vm, a| { let (n, at) = (vm.str_get(a.r(0)), vm.str_get(a.r(1))); vm.ext.files.fs.name(&n, &at); Ok(0) });
     n.n("setPackage", |vm, a| { vm.ext.fw.pkg = vm.str_get(a.r(0)); *vm.ext.files.watch.who.borrow_mut() = vm.ext.fw.pkg.clone(); let (p, f) = (vm.ext.fw.pkg.clone(), vm.str_get(a.r(2))); crate::robot::begin(vm, &p, &f); crate::keymap::begin(vm, false); let (v, own) = (if a.r(1) == 0 { String::new() } else { vm.str_get(a.r(1)) }, crate::robot::own(vm)); vm.host.runs(&p, &v, own); Ok(0) });
     n.n("thrown", |vm, a| { crate::fall::thrown(vm, a.r(0)); Ok(0) });
+    n.n("robots", |vm, a| { let (p, f) = (vm.str_get(a.r(0)), vm.str_get(a.r(1))); Ok(if crate::robot::may(vm, &p, &f) { 0 } else { vm.str_new(&crate::robot::why(&p)) as u64 }) });
+    n.n("serves", |vm, _| Ok(!vm.ext.files.serves().is_empty() as u64));
+    n.n("guest", |vm, _| Ok(vm.ext.fw.guest.as_ref().map(|g| g.uri.clone()).map_or(0, |s| vm.str_new(&s)) as u64));
+    n.n("stays", |vm, a| { vm.ext.fw.guest = if a.r(0) == 0 { None } else { Some(crate::robot::Guest { uri: vm.str_get(a.r(0)), ports: vec![], until: 0 }) }; Ok(0) });
     n.n("robot", |vm, _| Ok(crate::robot::refused(vm).map_or(0, |s| vm.str_new(&s)) as u64));
     n.n("eager", |vm, a| { vm.ext.files.watch.eager.set(a.i(0) != 0); Ok(0) });
     n.n("trim", |vm, _| { vm.ext.fw.trim = true; vm.heap.gc_request = true; Ok(0) });

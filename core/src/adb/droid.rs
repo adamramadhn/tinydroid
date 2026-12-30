@@ -337,15 +337,17 @@ async fn monkey(cx: &Cx, a: &[String], fd: &Fds) -> i32 {
     0
 }
 /// A command that began in the process before this one. Words: it goes on with these. None: `am instrument -w` in the process that runs the tests: what they say
-/// (tinydroid/Probe.java writes it to a file) until they are done.
+/// (tinydroid/Probe.java writes it to a file) until they are done. Behind an empty word: how much of that
+/// was read in the process before, when the tests go on in another one (robot::Guest).
 pub async fn follow(cx: Cx, v2: bool, words: Vec<String>, rx: Rc<Pipe>, tx: Rc<Pipe>) {
-    if !words.is_empty() {
+    let from = match &words[..] { [w, n] if w.is_empty() => Some(n.parse().unwrap_or(0)), _ => None };
+    if !words.is_empty() && from.is_none() {
         let o = if v2 { Io::Packet(1, tx.clone(), false) } else { Io::Pipe(tx.clone()) };
         let r = super::cmds::run(&mut Sh::new(cx), words, Fds { i: Io::Null, e: if v2 { Io::Packet(2, tx.clone(), false) } else { o.clone() }, o }).await;
         if v2 { tx.q.borrow_mut().extend([3, 1, 0, 0, 0, r as u8]); }
         return;
     }
-    let (out, mut f, mut at) = (if v2 { Io::Packet(1, tx.clone(), false) } else { Io::Pipe(tx.clone()) }, None, 0);
+    let (out, mut f, mut at) = (if v2 { Io::Packet(1, tx.clone(), false) } else { Io::Pipe(tx.clone()) }, None, from.unwrap_or(0));
     let end = cx.vm().host.now() + 60_000_000_000;
     let mut r = 1;
     'all: loop {
@@ -363,7 +365,7 @@ pub async fn follow(cx: Cx, v2: bool, words: Vec<String>, rx: Rc<Pipe>, tx: Rc<P
             at += 4 + b.len() as u64;
             if !out.write(&cx, &b).await { break 'all; }
         }
-        if last { break; }
+        if last { if crate::robot::Guest::pass(cx.vm()).is_some() { cx.follow(vec![String::new(), at.to_string()]).await; } break; }
         cx.sleep(20_000_000).await;
     }
     if v2 { tx.q.borrow_mut().extend([3, 1, 0, 0, 0, r]); }

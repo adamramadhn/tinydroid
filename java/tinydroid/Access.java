@@ -28,6 +28,10 @@ public abstract class Access extends IAccessibilityManager.Stub {
     private AccessibilityServiceInfo info;
     private static final int CONNECTION = 1;
 
+    /** The same as somebody in this process sees it */
+    private IAccessibilityServiceClient who() { IAccessibilityServiceClient c = who; if (c == null) return null; IBinder b = c.asBinder(), s = Realm.see(b); return s == b ? c : IAccessibilityServiceClient.Stub.asInterface(s); }
+    /** Whoever has looked is gone, and could not say so. */
+    void alone() { if (who == null) return; who = null; info = null; tell(); }
     private int state() { return who == null ? 0 : AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED | ((info.flags & AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE) != 0 ? AccessibilityManager.STATE_FLAG_TOUCH_EXPLORATION_ENABLED : 0); }
     private int types() { return who == null ? 0 : info.eventTypes; }
     public synchronized long addClient(IAccessibilityManagerClient c, int user) { clients.add(c); return (long) state() << 32 | types() & 0xffffffffL; }
@@ -53,7 +57,7 @@ public abstract class Access extends IAccessibilityManager.Stub {
     }
     public IBinder getWindowToken(int id, int user) { Eye e = eye(id); return e == null ? null : e.w.asBinder(); }
     public void sendAccessibilityEvent(AccessibilityEvent e, int user) {
-        IAccessibilityServiceClient c = who;
+        IAccessibilityServiceClient c = who();
         // (an event says what stands in a view)
         if (c == null || (types() & e.getEventType()) == 0 || Sys.robot() != null) return;
         AccessibilityEvent x = AccessibilityEvent.obtain(e);
@@ -62,7 +66,7 @@ public abstract class Access extends IAccessibilityManager.Stub {
     }
     /** Windows have come, gone or changed places. */
     void moved(int id, int how) { if (who != null) sendAccessibilityEvent(AccessibilityEvent.obtainWindowsChangedEvent(id, how), 0); }
-    public void interrupt(int user) { try { if (who != null) who.onInterrupt(); } catch (RemoteException e) { } }
+    public void interrupt(int user) { try { IAccessibilityServiceClient c = who(); if (c != null) c.onInterrupt(); } catch (RemoteException e) { } }
 
     public void registerUiTestAutomationService(IBinder owner, IAccessibilityServiceClient c, AccessibilityServiceInfo i, int flags) {
         if (who != null) throw new IllegalStateException("UiAutomationService " + c + "already registered!");
@@ -151,7 +155,8 @@ public abstract class Access extends IAccessibilityManager.Stub {
         private String[] pkg(Eye e) { return new String[] { e.pkg }; }
         private static int pid() { return android.os.Process.myPid(); }
         public AccessibilityServiceInfo getServiceInfo() { return all.info; }
-        public void setServiceInfo(AccessibilityServiceInfo i) { all.info = i; all.tell(); }
+        /** (some give null to have their own memory of the views emptied, and expect what a phone says to that) */
+        public void setServiceInfo(AccessibilityServiceInfo i) { if (i == null) throw new NullPointerException("info"); all.info = i; all.tell(); }
         public AccessibilityWindowInfo.WindowListSparseArray getWindows() { Probe.robot(); AccessibilityWindowInfo.WindowListSparseArray a = new AccessibilityWindowInfo.WindowListSparseArray(); a.put(0, all.windows()); return a; }
         public AccessibilityWindowInfo getWindow(int id) { Probe.robot(); for (AccessibilityWindowInfo w : all.windows()) if (w.getId() == id || id == AccessibilityWindowInfo.ACTIVE_WINDOW_ID && w.isActive()) return w; return null; }
         public int getWindowIdForLeashToken(IBinder t) { return AccessibilityWindowInfo.UNDEFINED_WINDOW_ID; }

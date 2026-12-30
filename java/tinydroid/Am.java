@@ -37,7 +37,7 @@ public abstract class Am extends IActivityManager.Stub {
         if (test != null && !test.name.getPackageName().equals(Pm.get().app.packageName)) try { Pm.get().read(Apps.find(test.name.getPackageName()).file); } catch (Exception e) { Log.e("tinydroid", "instrument", e); }
         // how the device has to be held is up to what it begins with, and the app is to find it like that
         Atm.get().hold();
-        if (test == null) Atm.get().begin(Boot.intent);
+        if (test == null) Atm.get().begin(Boot.intent); else Sys.stays(Boot.intent);
         try {
             Pm pm = Pm.get();
             ApplicationInfo ai = pm.getApplicationInfo(pm.app.packageName, 0x400 | 0x80, 0);
@@ -50,6 +50,7 @@ public abstract class Am extends IActivityManager.Stub {
         Boot.clock();
         Prefs.moved();
         Atm.get().go();
+        if (test == null) Probe.beside();
     }
 
     // ---- tests ----
@@ -57,6 +58,7 @@ public abstract class Am extends IActivityManager.Stub {
         Probe p = Probe.now;
         if (p == null) return;
         p.instrumentationFinished(p.name, code, results);
+        if (p.process != null) { android.os.Process.killProcess(android.os.Process.myPid()); return; }
         if (SystemProperties.getBoolean("debug.probe", false)) Runtime.getRuntime().halt(0);
         Sys.host("home");
     }
