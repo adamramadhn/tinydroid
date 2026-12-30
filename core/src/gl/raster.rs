@@ -177,6 +177,8 @@ unsafe fn tile_avx(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z:
 unsafe fn tile_any(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: Option<&Out>, st: Option<&Out>) { tile_go(p, ix, s, col, z, st) }
 
 const ZMAX: f32 = 16_777_215.;
+/// What rounds a depth. With 0.5 itself the farthest one, 1.0, becomes 2^24: too much for 24 bits, and in a texture that is 0, the nearest.
+const HALF: f32 = 0.499_999_97;
 #[inline(always)]
 unsafe fn tile_go(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: Option<&Out>, sten: Option<&Out>) {
     let (ox, oy) = ((ix % p.tw * T) as i32, (ix / p.tw * T) as i32);
@@ -193,7 +195,7 @@ unsafe fn tile_go(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: 
             Start::Keep => if let Some(Some(o)) = col.get(i) { load(b, s, i, o, ox, oy, w, h); } else { fill(b, s, i, [0; 4]) },
         }
     }
-    if let Some(st) = p.z { if p.deep { match (st, z) { (Start::Value(v), _) => s.z.0.fill((clamp(f(v[0]), 0., 1.) * ZMAX + 0.5) as u32), (Start::Keep, Some(o)) => { for y in 0..h { let q = o.p.offset((oy + y) as isize * o.stride + (ox as usize * o.f.size()) as isize); for x in 0..w as usize { *s.z.0.get_unchecked_mut(y as usize * T + x) = zread(o.f, q.add(x * o.f.size())); } } } _ => s.z.0.fill(ZMAX as u32) } } }
+    if let Some(st) = p.z { if p.deep { match (st, z) { (Start::Value(v), _) => s.z.0.fill((clamp(f(v[0]), 0., 1.) * ZMAX + HALF) as u32), (Start::Keep, Some(o)) => { for y in 0..h { let q = o.p.offset((oy + y) as isize * o.stride + (ox as usize * o.f.size()) as isize); for x in 0..w as usize { *s.z.0.get_unchecked_mut(y as usize * T + x) = zread(o.f, q.add(x * o.f.size())); } } } _ => s.z.0.fill(ZMAX as u32) } } }
     if let Some(st) = p.st { if p.deep { match (st, sten) { (Start::Value(v), _) => s.st.fill(v[0] as u8), (Start::Keep, Some(o)) => { for y in 0..h { let q = o.p.offset((oy + y) as isize * o.stride + (ox as usize * o.f.size()) as isize); for x in 0..w as usize { s.st[y as usize * T + x] = match o.f { F::D32s8 => *q.add(x * 8 + 4), F::D24s8 => *q.add(x * 4), F::S8 => *q.add(x), _ => 0 }; } } } _ => s.st.fill(0) } } }
     // ---- the triangles ----
     for k in bin {
@@ -216,7 +218,7 @@ unsafe fn tile_go(p: &Pass, ix: usize, s: &mut Scratch, col: &[Option<Out>], z: 
     if let (Some(o), true) = (sten, p.deep && p.st.is_some()) { for y in 0..h { let q = o.p.offset((oy + y) as isize * o.stride + (ox as usize * o.f.size()) as isize); for x in 0..w as usize { let t = s.st[y as usize * T + x]; match o.f { F::D24s8 => *q.add(x * 4) = t, F::D32s8 => (q.add(x * 8 + 4) as *mut u32).write_unaligned(t as u32), F::S8 => *q.add(x) = t, _ => {} } } } }
 }
 const fn math_one() -> u32 { 0x3f80_0000 }
-#[inline(always)] fn zread(q: F, p: *const u8) -> u32 { if matches!(q, F::D24 | F::D24s8) { return unsafe { (p as *const u32).read_unaligned() } >> 8; } (clamp(get(q, p)[0], 0., 1.) * ZMAX + 0.5) as u32 }
+#[inline(always)] fn zread(q: F, p: *const u8) -> u32 { if matches!(q, F::D24 | F::D24s8) { return unsafe { (p as *const u32).read_unaligned() } >> 8; } (clamp(get(q, p)[0], 0., 1.) * ZMAX + HALF) as u32 }
 fn pack(c: [f32; 4]) -> u32 { let q = |v: f32| (clamp(v, 0., 1.) * 255. + 0.5) as u32; q(c[0]) | q(c[1]) << 8 | q(c[2]) << 16 | q(c[3]) << 24 }
 unsafe fn fill(b: &Buf, s: &mut Scratch, i: usize, v: [u32; 4]) {
     if b.kind == Kind::Bytes { let c = pack(v.map(|x| f(x))); s.col[i].0.fill(if b.f.alpha() { c } else { c | 0xff00_0000 }); } else { for k in 0..4 { s.wide[i][k].0.fill(if k == 3 && !b.f.alpha() { if b.kind == Kind::Ints { 1 } else { math_one() } } else { v[k] }); } }
@@ -272,7 +274,7 @@ unsafe fn wipe(p: &Pass, d: &Draw, w: &Wipe, c: [i32; 4], s: &mut Scratch) {
             if b.kind == Kind::Bytes { let (c, m) = (pack(v.map(|x| f(x))), bytes_of(m)); let r = &mut s.col[i].0[a..a + n]; if m == !0 { r.fill(c); } else { for x in r { *x = sel(m, c, *x); } } }
             else { for k in 0..4 { if m >> k & 1 != 0 { s.wide[i][k].0[a..a + n].fill(v[k]); } } }
         }
-        if let Some(z) = w.z { s.z.0[a..a + n].fill((clamp(z, 0., 1.) * ZMAX + 0.5) as u32); }
+        if let Some(z) = w.z { s.z.0[a..a + n].fill((clamp(z, 0., 1.) * ZMAX + HALF) as u32); }
         if let Some((v, m)) = w.st { for x in &mut s.st[a..a + n] { *x = v & m | *x & !m; } }
     }
 }
@@ -347,7 +349,7 @@ unsafe fn deep(d: &Draw, s: &mut Scratch, z: &[f32; 3], y: i32, x0: i32, x1: i32
     let mut any = 0;
     let mut x = x0 & !7;
     while x < x1 {
-        let q: Fl = each!(k, clamp(base + z[1] * (x as f32 + STEPS[k]), 0., 1.) * ZMAX + 0.5);
+        let q: Fl = each!(k, clamp(base + z[1] * (x as f32 + STEPS[k]), 0., 1.) * ZMAX + HALF);
         let n: In = each!(k, int(q[k]));
         let o = row.add(x as usize);
         let old: In = each!(k, *o.add(k) as i32);
@@ -840,7 +842,7 @@ unsafe fn shade8(p: &Pass, d: &Draw, g: &Geo, plane: &impl Fn(f64, f64, f64) -> 
             let j = s.w.n;
             let xs = _mm256_add_ps(_mm256_set1_ps(x as f32), steps);
             let pl = |c: &[f32; 3], e: i32| _mm256_add_ps(_mm256_set1_ps(c[0] + c[2] * e as f32), _mm256_mul_ps(_mm256_set1_ps(c[1]), xs));
-            let depth = |e: i32| _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(pl(z, e), _mm256_setzero_ps()), ones), _mm256_set1_ps(ZMAX)), _mm256_set1_ps(0.5)));
+            let depth = |e: i32| _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(pl(z, e), _mm256_setzero_ps()), ones), _mm256_set1_ps(ZMAX)), _mm256_set1_ps(HALF)));
             // ---- which pixels ----
             let mut any = 0;
             for i in 0..rows {
@@ -908,7 +910,7 @@ unsafe fn flush(p: &Pass, s: &mut Scratch) {
         for j in 0..n {
             let mut m = s.live[j].0;
             if m == [0; 8] { continue; }
-            if zlate { let v = fl(&value(fr.depth, regs, sh, j)); let zc: [u32; 8] = each!(k, (clamp(v[k], 0., 1.) * ZMAX + 0.5) as u32); for k in 0..8 { s.zr.0[k] = zc[k]; } } else { for k in 0..8 { s.zr.0[k] = s.w.z[j][k]; } }
+            if zlate { let v = fl(&value(fr.depth, regs, sh, j)); let zc: [u32; 8] = each!(k, (clamp(v[k], 0., 1.) * ZMAX + HALF) as u32); for k in 0..8 { s.zr.0[k] = zc[k]; } } else { for k in 0..8 { s.zr.0[k] = s.w.z[j][k]; } }
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             if quickly() { late(p, d, s, j); continue; }
             tests(p, d, s.w.front[j], s, s.w.y[j] as i32, s.w.x[j] as i32, &mut m, zuse, true);
@@ -954,7 +956,7 @@ unsafe fn flush(p: &Pass, s: &mut Scratch) {
     }
 }
 #[inline(always)] unsafe fn value(o: u16, regs: *const W, sh: *const W, j: usize) -> W { if o & SHARED != 0 { *sh.add((o & !SHARED) as usize) } else { *regs.add(o as usize * STRIDE + j) } }
-#[inline(always)] unsafe fn zline(s: &mut Scratch, z: &[f32; 3], y: i32, x: i32) { let b = z[0] + z[2] * y as f32; let n: In = each!(k, int(clamp(b + z[1] * (x as f32 + STEPS[k]), 0., 1.) * ZMAX + 0.5)); for k in 0..8 { s.zr.0[k] = n[k] as u32; } }
+#[inline(always)] unsafe fn zline(s: &mut Scratch, z: &[f32; 3], y: i32, x: i32) { let b = z[0] + z[2] * y as f32; let n: In = each!(k, int(clamp(b + z[1] * (x as f32 + STEPS[k]), 0., 1.) * ZMAX + HALF)); for k in 0..8 { s.zr.0[k] = n[k] as u32; } }
 #[inline(always)]
 unsafe fn early(p: &Pass, d: &Draw, front: bool, s: &mut Scratch, z: &[f32; 3], y: i32, x: i32, m: &mut [u32; 8], write: bool) {
     let zuse = p.z.is_some() && d.ztest.is_some();
